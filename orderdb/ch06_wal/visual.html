@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Ch06: Write-Ahead Log — OrderDB</title>
+    <style>
+        :root { --bg: #0f1117; --fg: #e2e8f0; --accent: #f59e0b; --accent2: #3b82f6; --surface: #1e2028; --border: #2d3748; --green: #10b981; --red: #ef4444; --muted: #64748b; --purple: #8b5cf6; }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: 'SF Mono','Fira Code',monospace; background: var(--bg); color: var(--fg); padding: 24px; max-width: 1200px; margin: 0 auto; }
+        h1 { font-size: 1.5rem; margin-bottom: 4px; color: var(--accent); }
+        .subtitle { color: var(--muted); margin-bottom: 24px; font-size: 0.9rem; }
+        .layout { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+        .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 20px; }
+        .panel h2 { font-size: 1rem; margin-bottom: 12px; color: var(--accent2); }
+        .controls { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; align-items: center; }
+        button { background: var(--surface); border: 1px solid var(--border); color: var(--fg); padding: 6px 14px; border-radius: 4px; cursor: pointer; font-family: inherit; font-size: 0.85rem; }
+        button:hover { border-color: var(--accent); color: var(--accent); }
+        button.danger { border-color: var(--red); color: var(--red); }
+        button.danger:hover { background: var(--red); color: var(--bg); }
+        input[type="number"] { background: var(--bg); border: 1px solid var(--border); color: var(--fg); padding: 6px 10px; border-radius: 4px; font-family: inherit; width: 70px; }
+        label { font-size: 0.85rem; color: var(--muted); }
+
+        .wal-log { max-height: 300px; overflow-y: auto; }
+        .wal-record {
+            display: flex; align-items: center; gap: 8px;
+            padding: 4px 8px; margin-bottom: 2px;
+            background: var(--bg); border-radius: 4px;
+            font-size: 0.8rem; border-left: 3px solid var(--border);
+        }
+        .wal-record.put { border-left-color: var(--green); }
+        .wal-record.delete { border-left-color: var(--red); }
+        .wal-record.checkpoint { border-left-color: var(--accent); }
+        .wal-record.corrupted { border-left-color: var(--red); opacity: 0.4; text-decoration: line-through; }
+        .wal-record.replaying { background: var(--accent2); color: var(--fg); border-left-color: var(--accent2); }
+        .wal-lsn { color: var(--muted); width: 40px; font-size: 0.7rem; }
+        .wal-type { font-weight: bold; width: 60px; }
+        .wal-crc { font-size: 0.7rem; color: var(--muted); }
+        .wal-crc.bad { color: var(--red); }
+
+        .memtable-entries { display: flex; flex-wrap: wrap; gap: 4px; min-height: 40px; }
+        .mt-entry {
+            padding: 3px 8px; border-radius: 3px;
+            font-size: 0.8rem; background: var(--border);
+        }
+        .mt-entry.new { background: var(--green); color: var(--bg); }
+        .mt-entry.deleted { background: var(--red); color: var(--fg); opacity: 0.5; text-decoration: line-through; }
+
+        .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 16px; }
+        .metric { background: var(--bg); padding: 10px; border-radius: 6px; text-align: center; }
+        .metric-value { font-size: 1.1rem; font-weight: bold; color: var(--accent); }
+        .metric-label { font-size: 0.65rem; color: var(--muted); margin-top: 2px; }
+        .explanation { background: var(--bg); border-left: 3px solid var(--accent); padding: 12px 16px; margin-top: 16px; font-size: 0.85rem; line-height: 1.5; color: var(--muted); min-height: 50px; }
+
+        @media (max-width: 800px) { .layout { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+    <h1>Chapter 06: Write-Ahead Log</h1>
+    <p class="subtitle">Write to log first, then update memory. Crash? Replay the log.</p>
+
+    <div class="controls">
+        <label>Key:</label>
+        <input type="number" id="key-input" value="1" min="0">
+        <label>Value:</label>
+        <input type="number" id="val-input" value="100" min="0">
+        <button onclick="walPut()">PUT</button>
+        <button onclick="walDelete()">DELETE</button>
+        <button onclick="walCheckpoint()">Checkpoint</button>
+        <button class="danger" onclick="simulateCrash()">💥 Crash</button>
+        <button onclick="recover()">🔄 Recover</button>
+        <button onclick="resetAll()">Reset</button>
+    </div>
+
+    <div class="layout">
+        <div class="panel">
+            <h2>WAL (Disk)</h2>
+            <div class="wal-log" id="wal-log"></div>
+        </div>
+        <div class="panel">
+            <h2>Memtable (RAM)</h2>
+            <div class="memtable-entries" id="memtable"></div>
+            <div class="metrics">
+                <div class="metric">
+                    <div class="metric-value" id="m-wal-records">0</div>
+                    <div class="metric-label">WAL Records</div>
+                </div>
+                <div class="metric">
+                    <div class="metric-value" id="m-mt-entries">0</div>
+                    <div class="metric-label">Memtable Entries</div>
+                </div>
+                <div class="metric">
+                    <div class="metric-value" id="m-state">OK</div>
+                    <div class="metric-label">State</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="explanation" id="explanation">
+        PUT writes to the WAL first, then updates the memtable. Crash clears the memtable (simulating RAM loss).
+        Recover replays the WAL to rebuild the memtable. Try: PUT several keys → Crash → Recover.
+    </div>
+
+    <script>
+        let walRecords = [];
+        let memtable = {};
+        let crashed = false;
+        let lsnCounter = 0;
+
+        function crc32Simple(str) {
+            let hash = 0;
+            for (let i = 0; i < str.length; i++) {
+                hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+            }
+            return (hash >>> 0).toString(16).padStart(8, '0');
+        }
+
+        function walPut() {
+            if (crashed) {
+                document.getElementById('explanation').textContent = 'System is crashed! Hit Recover to replay the WAL.';
+                return;
+            }
+            const key = parseInt(document.getElementById('key-input').value);
+            const value = parseInt(document.getElementById('val-input').value);
+            const crc = crc32Simple(`PUT:${key}:${value}`);
+
+            walRecords.push({ type: 'PUT', key, value, crc, lsn: lsnCounter++ });
+            memtable[key] = value;
+
+            document.getElementById('key-input').value = key + 1;
+            document.getElementById('val-input').value = value + 100;
+            render();
+            document.getElementById('explanation').textContent =
+                `PUT key=${key} value=${value}. Written to WAL (CRC=${crc}), then memtable updated. Both in sync.`;
+        }
+
+        function walDelete() {
+            if (crashed) return;
+            const key = parseInt(document.getElementById('key-input').value);
+            const crc = crc32Simple(`DEL:${key}`);
+
+            walRecords.push({ type: 'DELETE', key, value: null, crc, lsn: lsnCounter++ });
+            delete memtable[key];
+
+            render();
+            document.getElementById('explanation').textContent = `DELETE key=${key}. Tombstone written to WAL, key removed from memtable.`;
+        }
+
+        function walCheckpoint() {
+            if (crashed) return;
+            const crc = crc32Simple('CHECKPOINT');
+            walRecords.push({ type: 'CHECKPOINT', key: null, value: null, crc, lsn: lsnCounter++ });
+            render();
+            document.getElementById('explanation').textContent = 'Checkpoint written. In production, records before this point could be truncated.';
+        }
+
+        function simulateCrash() {
+            crashed = true;
+            memtable = {};
+            render();
+            document.getElementById('m-state').textContent = 'CRASHED';
+            document.getElementById('m-state').style.color = 'var(--red)';
+            document.getElementById('explanation').textContent =
+                '💥 CRASH! Memtable (RAM) is lost. But the WAL on disk survives. Hit Recover to replay it.';
+        }
+
+        function recover() {
+            if (!crashed) {
+                document.getElementById('explanation').textContent = 'System is running fine. Crash first to test recovery!';
+                return;
+            }
+
+            crashed = false;
+            memtable = {};
+
+            // Replay WAL records with animation
+            const walLog = document.getElementById('wal-log');
+            let idx = 0;
+
+            function replayStep() {
+                if (idx >= walRecords.length) {
+                    render();
+                    document.getElementById('m-state').textContent = 'RECOVERED';
+                    document.getElementById('m-state').style.color = 'var(--green)';
+                    document.getElementById('explanation').textContent =
+                        `Recovery complete! Replayed ${walRecords.length} WAL records. Memtable rebuilt with ${Object.keys(memtable).length} entries.`;
+                    return;
+                }
+
+                const record = walRecords[idx];
+                if (record.type === 'PUT') {
+                    memtable[record.key] = record.value;
+                } else if (record.type === 'DELETE') {
+                    delete memtable[record.key];
+                }
+
+                // Highlight current record
+                const els = walLog.querySelectorAll('.wal-record');
+                els.forEach(el => el.classList.remove('replaying'));
+                if (els[idx]) els[idx].classList.add('replaying');
+
+                renderMemtable();
+                idx++;
+                setTimeout(replayStep, 200);
+            }
+
+            render();
+            document.getElementById('m-state').textContent = 'REPLAYING';
+            document.getElementById('m-state').style.color = 'var(--accent)';
+            replayStep();
+        }
+
+        function resetAll() {
+            walRecords = [];
+            memtable = {};
+            crashed = false;
+            lsnCounter = 0;
+            render();
+            document.getElementById('m-state').textContent = 'OK';
+            document.getElementById('m-state').style.color = 'var(--accent)';
+            document.getElementById('explanation').textContent = 'Reset. Try writing some keys, then crash and recover.';
+        }
+
+        function renderMemtable() {
+            const el = document.getElementById('memtable');
+            el.innerHTML = '';
+            for (const [k, v] of Object.entries(memtable).sort((a, b) => a[0] - b[0])) {
+                const entry = document.createElement('span');
+                entry.className = 'mt-entry';
+                entry.textContent = `${k}:${v}`;
+                el.appendChild(entry);
+            }
+            if (Object.keys(memtable).length === 0) {
+                el.innerHTML = crashed ?
+                    '<span style="color:var(--red);font-size:0.8rem">💥 LOST — RAM cleared</span>' :
+                    '<span style="color:var(--muted);font-size:0.8rem">empty</span>';
+            }
+            document.getElementById('m-mt-entries').textContent = Object.keys(memtable).length;
+        }
+
+        function render() {
+            const walLog = document.getElementById('wal-log');
+            walLog.innerHTML = '';
+            for (const rec of walRecords) {
+                const el = document.createElement('div');
+                el.className = `wal-record ${rec.type.toLowerCase()}`;
+                let content = `<span class="wal-lsn">#${rec.lsn}</span>`;
+                content += `<span class="wal-type">${rec.type}</span>`;
+                if (rec.type === 'PUT') content += `<span>key=${rec.key} val=${rec.value}</span>`;
+                else if (rec.type === 'DELETE') content += `<span>key=${rec.key}</span>`;
+                else content += '<span>(safe point)</span>';
+                content += `<span class="wal-crc">CRC:${rec.crc}</span>`;
+                el.innerHTML = content;
+                walLog.appendChild(el);
+            }
+            walLog.scrollTop = walLog.scrollHeight;
+
+            renderMemtable();
+            document.getElementById('m-wal-records').textContent = walRecords.length;
+        }
+
+        render();
+    </script>
+</body>
+</html>
