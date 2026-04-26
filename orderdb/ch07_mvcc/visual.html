@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Ch07: MVCC — OrderDB</title>
+    <style>
+        :root { --bg: #0f1117; --fg: #e2e8f0; --accent: #f59e0b; --accent2: #3b82f6; --surface: #1e2028; --border: #2d3748; --green: #10b981; --red: #ef4444; --muted: #64748b; --purple: #8b5cf6; --cyan: #06b6d4; }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: 'SF Mono','Fira Code',monospace; background: var(--bg); color: var(--fg); padding: 24px; max-width: 1200px; margin: 0 auto; }
+        h1 { font-size: 1.5rem; margin-bottom: 4px; color: var(--accent); }
+        .subtitle { color: var(--muted); margin-bottom: 24px; font-size: 0.9rem; }
+        .layout { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+        .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 20px; }
+        .panel h2 { font-size: 1rem; margin-bottom: 12px; color: var(--accent2); }
+        .controls { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; align-items: center; }
+        button { background: var(--surface); border: 1px solid var(--border); color: var(--fg); padding: 6px 14px; border-radius: 4px; cursor: pointer; font-family: inherit; font-size: 0.85rem; }
+        button:hover { border-color: var(--accent); color: var(--accent); }
+        button.danger { border-color: var(--red); color: var(--red); }
+        button.danger:hover { background: var(--red); color: var(--bg); }
+        button.active { background: var(--accent2); border-color: var(--accent2); color: var(--fg); }
+        input[type="text"], input[type="number"] { background: var(--bg); border: 1px solid var(--border); color: var(--fg); padding: 6px 10px; border-radius: 4px; font-family: inherit; width: 80px; }
+        label { font-size: 0.85rem; color: var(--muted); }
+        select { background: var(--bg); border: 1px solid var(--border); color: var(--fg); padding: 6px 10px; border-radius: 4px; font-family: inherit; }
+
+        /* Timeline */
+        .timeline { position: relative; overflow-x: auto; min-height: 200px; padding: 20px 10px; }
+        .lane { display: flex; align-items: center; margin-bottom: 16px; position: relative; }
+        .lane-label { width: 80px; font-size: 0.8rem; color: var(--accent); flex-shrink: 0; text-align: right; padding-right: 12px; }
+        .lane-track { flex: 1; height: 32px; background: var(--bg); border-radius: 4px; position: relative; display: flex; align-items: center; border: 1px solid var(--border); }
+        .version-dot {
+            width: 24px; height: 24px; border-radius: 50%;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 0.65rem; font-weight: bold; cursor: pointer;
+            position: absolute; transition: all 0.2s;
+            border: 2px solid transparent;
+        }
+        .version-dot.put { background: var(--green); color: var(--bg); }
+        .version-dot.del { background: var(--red); color: var(--fg); }
+        .version-dot.visible { border-color: var(--accent); box-shadow: 0 0 8px var(--accent); transform: scale(1.2); }
+        .version-dot.invisible { opacity: 0.3; }
+
+        .reader-line {
+            position: absolute; top: 0; bottom: 0; width: 2px;
+            background: var(--accent); z-index: 10; pointer-events: none;
+        }
+        .reader-label {
+            position: absolute; top: -18px; font-size: 0.65rem;
+            color: var(--accent); white-space: nowrap; transform: translateX(-50%);
+        }
+
+        /* Txn axis */
+        .txn-axis { display: flex; align-items: center; margin-bottom: 8px; padding-left: 80px; }
+        .txn-tick { font-size: 0.65rem; color: var(--muted); position: absolute; transform: translateX(-50%); }
+
+        /* Log */
+        .log { max-height: 250px; overflow-y: auto; font-size: 0.8rem; }
+        .log-entry { padding: 3px 8px; margin-bottom: 2px; background: var(--bg); border-radius: 3px; border-left: 3px solid var(--border); }
+        .log-entry.put { border-left-color: var(--green); }
+        .log-entry.del { border-left-color: var(--red); }
+        .log-entry.read { border-left-color: var(--accent2); }
+        .log-entry.gc { border-left-color: var(--purple); }
+
+        /* Metrics */
+        .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 16px; }
+        .metric { background: var(--bg); padding: 10px; border-radius: 6px; text-align: center; }
+        .metric-value { font-size: 1.1rem; font-weight: bold; color: var(--accent); }
+        .metric-label { font-size: 0.65rem; color: var(--muted); margin-top: 2px; }
+        .explanation { background: var(--bg); border-left: 3px solid var(--accent); padding: 12px 16px; margin-top: 16px; font-size: 0.85rem; line-height: 1.5; color: var(--muted); min-height: 50px; }
+
+        /* Txn list */
+        .txn-list { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+        .txn-badge { padding: 3px 10px; border-radius: 12px; font-size: 0.75rem; cursor: pointer; border: 1px solid var(--border); }
+        .txn-badge.selected { background: var(--accent2); border-color: var(--accent2); color: var(--fg); }
+
+        @media (max-width: 800px) { .layout { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+    <h1>Chapter 07: MVCC</h1>
+    <p class="subtitle">Multi-Version Concurrency Control — readers never block writers.</p>
+
+    <div class="controls">
+        <button onclick="beginTxn()">Begin Txn</button>
+        <label>Txn:</label>
+        <select id="txn-select" onchange="selectTxn()"></select>
+        <label>Key:</label>
+        <input type="text" id="key-input" value="pizza" style="width:80px">
+        <label>Value:</label>
+        <input type="number" id="val-input" value="12">
+        <button onclick="doPut()">PUT</button>
+        <button class="danger" onclick="doDelete()">DELETE</button>
+        <button onclick="doRead()">READ</button>
+        <button onclick="doGC()">GC</button>
+        <button onclick="resetAll()">Reset</button>
+    </div>
+
+    <div class="panel">
+        <h2>Timeline (X = transaction ID, each lane = key)</h2>
+        <div class="txn-axis" id="txn-axis"></div>
+        <div class="timeline" id="timeline"></div>
+        <div style="font-size:0.7rem;color:var(--muted);margin-top:4px;">
+            Reader cursor (yellow line) shows which version each transaction sees. Green = put, red = tombstone. Bright = visible, dim = invisible.
+        </div>
+    </div>
+
+    <div class="layout">
+        <div class="panel">
+            <h2>Active Transactions</h2>
+            <div class="txn-list" id="txn-list"></div>
+            <h2>Operation Log</h2>
+            <div class="log" id="log"></div>
+        </div>
+        <div class="panel">
+            <h2>Version Chains</h2>
+            <div id="chains" style="font-size:0.8rem;"></div>
+            <div class="metrics">
+                <div class="metric">
+                    <div class="metric-value" id="m-txns">0</div>
+                    <div class="metric-label">Transactions</div>
+                </div>
+                <div class="metric">
+                    <div class="metric-value" id="m-versions">0</div>
+                    <div class="metric-label">Total Versions</div>
+                </div>
+                <div class="metric">
+                    <div class="metric-value" id="m-keys">0</div>
+                    <div class="metric-label">Keys</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="explanation" id="explanation">
+        Begin a transaction, then PUT/DELETE/READ keys. Each transaction sees a snapshot: only versions with txn_id &lt;= its own. Click different transactions to move the reader cursor and see visibility change.
+    </div>
+
+    <script>
+        // State
+        let nextTxn = 1;
+        let txns = [];
+        let selectedTxn = null;
+        // versions: { key: [{txn_id, value, is_deleted}] } newest first
+        let versions = {};
+        let logEntries = [];
+
+        const COLORS = ['#10b981','#3b82f6','#f59e0b','#ef4444','#8b5cf6','#06b6d4','#ec4899','#84cc16'];
+        function txnColor(tid) { return COLORS[(tid - 1) % COLORS.length]; }
+
+        function beginTxn() {
+            const tid = nextTxn++;
+            txns.push(tid);
+            selectedTxn = tid;
+            addLog(`Begin txn ${tid}`, 'read');
+            updateTxnSelect();
+            render();
+            explain(`Transaction ${tid} started. It will see all versions with txn_id <= ${tid}.`);
+        }
+
+        function doPut() {
+            if (!selectedTxn) { explain('Begin a transaction first.'); return; }
+            const key = document.getElementById('key-input').value.trim();
+            const val = parseInt(document.getElementById('val-input').value);
+            if (!key) return;
+            if (!versions[key]) versions[key] = [];
+            // Insert newest-first
+            const chain = versions[key];
+            let idx = 0;
+            while (idx < chain.length && chain[idx].txn_id > selectedTxn) idx++;
+            chain.splice(idx, 0, { txn_id: selectedTxn, value: val, is_deleted: false });
+            addLog(`Txn ${selectedTxn}: PUT ${key}=${val}`, 'put');
+            document.getElementById('val-input').value = val + 1;
+            render();
+            explain(`Txn ${selectedTxn} wrote ${key}=${val}. A new version is added to the chain. Earlier transactions cannot see it.`);
+        }
+
+        function doDelete() {
+            if (!selectedTxn) { explain('Begin a transaction first.'); return; }
+            const key = document.getElementById('key-input').value.trim();
+            if (!key) return;
+            if (!versions[key]) versions[key] = [];
+            const chain = versions[key];
+            let idx = 0;
+            while (idx < chain.length && chain[idx].txn_id > selectedTxn) idx++;
+            chain.splice(idx, 0, { txn_id: selectedTxn, value: null, is_deleted: true });
+            addLog(`Txn ${selectedTxn}: DELETE ${key}`, 'del');
+            render();
+            explain(`Txn ${selectedTxn} deleted ${key} (tombstone). Earlier snapshots still see the old value.`);
+        }
+
+        function doRead() {
+            if (!selectedTxn) { explain('Begin a transaction first.'); return; }
+            const key = document.getElementById('key-input').value.trim();
+            if (!key) return;
+            const chain = versions[key] || [];
+            let found = null;
+            for (const v of chain) {
+                if (v.txn_id <= selectedTxn) {
+                    found = v;
+                    break;
+                }
+            }
+            if (!found || found.is_deleted) {
+                addLog(`Txn ${selectedTxn}: READ ${key} -> NULL`, 'read');
+                explain(`Txn ${selectedTxn} reads ${key}: NULL. ${!found ? 'No version visible.' : 'Latest visible version is a tombstone.'}`);
+            } else {
+                addLog(`Txn ${selectedTxn}: READ ${key} -> ${found.value} (from txn ${found.txn_id})`, 'read');
+                explain(`Txn ${selectedTxn} reads ${key} = ${found.value} (written by txn ${found.txn_id}). Newer versions are invisible to this snapshot.`);
+            }
+            render();
+        }
+
+        function doGC() {
+            if (txns.length === 0) { explain('No transactions to GC against.'); return; }
+            const oldest = Math.min(...txns);
+            let pruned = 0;
+            for (const key of Object.keys(versions)) {
+                const chain = versions[key];
+                const keep = [];
+                let foundBase = false;
+                for (const v of chain) {
+                    if (v.txn_id >= oldest) {
+                        keep.push(v);
+                    } else if (!foundBase) {
+                        keep.push(v);
+                        foundBase = true;
+                    } else {
+                        pruned++;
+                    }
+                }
+                versions[key] = keep;
+                if (keep.length === 0) delete versions[key];
+            }
+            addLog(`GC (oldest_active=${oldest}): pruned ${pruned} versions`, 'gc');
+            render();
+            explain(`Garbage collection with oldest_active_txn=${oldest}. Pruned ${pruned} old version(s) no longer visible to any active transaction.`);
+        }
+
+        function selectTxn() {
+            selectedTxn = parseInt(document.getElementById('txn-select').value);
+            render();
+            explain(`Switched to txn ${selectedTxn}. The reader cursor shows which versions are visible to this snapshot.`);
+        }
+
+        function resetAll() {
+            nextTxn = 1; txns = []; selectedTxn = null; versions = {}; logEntries = [];
+            updateTxnSelect();
+            render();
+            explain('Reset. Begin a transaction to start.');
+        }
+
+        function addLog(msg, type) {
+            logEntries.push({ msg, type });
+        }
+
+        function updateTxnSelect() {
+            const sel = document.getElementById('txn-select');
+            sel.innerHTML = '';
+            for (const t of txns) {
+                const opt = document.createElement('option');
+                opt.value = t; opt.textContent = `T${t}`;
+                if (t === selectedTxn) opt.selected = true;
+                sel.appendChild(opt);
+            }
+        }
+
+        function explain(msg) {
+            document.getElementById('explanation').textContent = msg;
+        }
+
+        function render() {
+            renderTimeline();
+            renderTxnList();
+            renderLog();
+            renderChains();
+            renderMetrics();
+        }
+
+        function renderTimeline() {
+            const timeline = document.getElementById('timeline');
+            const axis = document.getElementById('txn-axis');
+            timeline.innerHTML = '';
+            axis.innerHTML = '';
+
+            const allKeys = Object.keys(versions).sort();
+            const maxTxn = nextTxn - 1;
+            if (maxTxn < 1 || allKeys.length === 0) {
+                timeline.innerHTML = '<div style="color:var(--muted);font-size:0.85rem;padding:20px;">No versions yet. Begin a txn and PUT a key.</div>';
+                return;
+            }
+
+            const trackWidth = Math.max(400, maxTxn * 60);
+
+            // Axis ticks
+            axis.style.position = 'relative';
+            axis.style.height = '20px';
+            axis.style.width = (80 + trackWidth) + 'px';
+            for (let t = 1; t <= maxTxn; t++) {
+                const tick = document.createElement('span');
+                tick.className = 'txn-tick';
+                tick.textContent = `T${t}`;
+                tick.style.left = (80 + (t / maxTxn) * (trackWidth - 40) + 10) + 'px';
+                axis.appendChild(tick);
+            }
+
+            for (const key of allKeys) {
+                const lane = document.createElement('div');
+                lane.className = 'lane';
+
+                const label = document.createElement('div');
+                label.className = 'lane-label';
+                label.textContent = key;
+                lane.appendChild(label);
+
+                const track = document.createElement('div');
+                track.className = 'lane-track';
+                track.style.width = trackWidth + 'px';
+
+                const chain = versions[key] || [];
+                for (const v of chain) {
+                    const dot = document.createElement('div');
+                    dot.className = 'version-dot ' + (v.is_deleted ? 'del' : 'put');
+                    const xPos = (v.txn_id / maxTxn) * (trackWidth - 40) + 10;
+                    dot.style.left = (xPos - 12) + 'px';
+                    dot.textContent = v.is_deleted ? 'X' : v.value;
+                    dot.title = `txn=${v.txn_id} ${v.is_deleted ? 'DELETED' : 'value=' + v.value}`;
+
+                    // Visibility
+                    if (selectedTxn) {
+                        // Is this the version selectedTxn would see?
+                        let visibleVersion = null;
+                        for (const cv of chain) {
+                            if (cv.txn_id <= selectedTxn) { visibleVersion = cv; break; }
+                        }
+                        if (v === visibleVersion && !v.is_deleted) {
+                            dot.classList.add('visible');
+                        } else if (v.txn_id > selectedTxn) {
+                            dot.classList.add('invisible');
+                        }
+                    }
+
+                    track.appendChild(dot);
+                }
+
+                // Reader cursor line
+                if (selectedTxn) {
+                    const line = document.createElement('div');
+                    line.className = 'reader-line';
+                    const xPos = (selectedTxn / maxTxn) * (trackWidth - 40) + 10;
+                    line.style.left = xPos + 'px';
+                    if (key === allKeys[0]) {
+                        const lbl = document.createElement('div');
+                        lbl.className = 'reader-label';
+                        lbl.textContent = `T${selectedTxn} reads`;
+                        lbl.style.left = xPos + 'px';
+                        lbl.style.position = 'absolute';
+                        lbl.style.top = '-18px';
+                        track.appendChild(lbl);
+                    }
+                    track.appendChild(line);
+                }
+
+                lane.appendChild(track);
+                timeline.appendChild(lane);
+            }
+        }
+
+        function renderTxnList() {
+            const el = document.getElementById('txn-list');
+            el.innerHTML = '';
+            for (const t of txns) {
+                const badge = document.createElement('span');
+                badge.className = 'txn-badge' + (t === selectedTxn ? ' selected' : '');
+                badge.textContent = `T${t}`;
+                badge.style.borderColor = txnColor(t);
+                if (t === selectedTxn) badge.style.background = txnColor(t);
+                badge.onclick = () => { selectedTxn = t; document.getElementById('txn-select').value = t; render(); explain(`Switched to txn ${t}.`); };
+                el.appendChild(badge);
+            }
+        }
+
+        function renderLog() {
+            const el = document.getElementById('log');
+            el.innerHTML = '';
+            for (const entry of logEntries.slice(-30)) {
+                const div = document.createElement('div');
+                div.className = 'log-entry ' + entry.type;
+                div.textContent = entry.msg;
+                el.appendChild(div);
+            }
+            el.scrollTop = el.scrollHeight;
+        }
+
+        function renderChains() {
+            const el = document.getElementById('chains');
+            const allKeys = Object.keys(versions).sort();
+            if (allKeys.length === 0) {
+                el.innerHTML = '<div style="color:var(--muted)">No keys yet.</div>';
+                return;
+            }
+            let html = '';
+            for (const key of allKeys) {
+                html += `<div style="margin-bottom:8px;"><span style="color:var(--accent)">${key}</span>: `;
+                const chain = versions[key] || [];
+                const parts = chain.map(v => {
+                    const visible = selectedTxn && v.txn_id <= selectedTxn;
+                    const clr = v.is_deleted ? 'var(--red)' : 'var(--green)';
+                    const opacity = (!selectedTxn || visible) ? '1' : '0.3';
+                    const val = v.is_deleted ? 'DEL' : v.value;
+                    return `<span style="color:${clr};opacity:${opacity}" title="txn=${v.txn_id}">[T${v.txn_id}:${val}]</span>`;
+                });
+                html += parts.join(' &rarr; ');
+                html += '</div>';
+            }
+            el.innerHTML = html;
+        }
+
+        function renderMetrics() {
+            document.getElementById('m-txns').textContent = txns.length;
+            let total = 0;
+            for (const k of Object.keys(versions)) total += versions[k].length;
+            document.getElementById('m-versions').textContent = total;
+            document.getElementById('m-keys').textContent = Object.keys(versions).length;
+        }
+
+        render();
+    </script>
+</body>
+</html>
