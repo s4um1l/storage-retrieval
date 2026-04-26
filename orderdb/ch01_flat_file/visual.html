@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Ch01: Flat File Storage — OrderDB</title>
+    <style>
+        :root {
+            --bg: #0f1117;
+            --fg: #e2e8f0;
+            --accent: #f59e0b;
+            --accent2: #3b82f6;
+            --surface: #1e2028;
+            --border: #2d3748;
+            --green: #10b981;
+            --red: #ef4444;
+            --muted: #64748b;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+            background: var(--bg);
+            color: var(--fg);
+            padding: 24px;
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+        h1 { font-size: 1.5rem; margin-bottom: 4px; color: var(--accent); }
+        .subtitle { color: var(--muted); margin-bottom: 24px; font-size: 0.9rem; }
+
+        .panel {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 20px;
+        }
+        .panel h2 { font-size: 1.1rem; margin-bottom: 16px; color: var(--accent2); }
+
+        /* File strip */
+        .file-strip {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 2px;
+            margin: 16px 0;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        .record {
+            width: 28px;
+            height: 28px;
+            background: var(--border);
+            border-radius: 3px;
+            font-size: 0.55rem;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--muted);
+            transition: all 0.1s;
+            cursor: default;
+        }
+        .record.scanned { background: #1e3a5f; color: var(--accent2); }
+        .record.found { background: var(--green); color: var(--bg); font-weight: bold; }
+        .record.target { background: var(--accent); color: var(--bg); font-weight: bold; }
+        .record.current { box-shadow: 0 0 6px var(--accent2); background: var(--accent2); color: var(--bg); }
+
+        .controls {
+            display: flex;
+            gap: 8px;
+            margin: 16px 0;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+        button {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            color: var(--fg);
+            padding: 6px 14px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-family: inherit;
+            font-size: 0.85rem;
+        }
+        button:hover { border-color: var(--accent); color: var(--accent); }
+        button.active { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+
+        input[type="number"] {
+            background: var(--bg);
+            border: 1px solid var(--border);
+            color: var(--fg);
+            padding: 6px 10px;
+            border-radius: 4px;
+            font-family: inherit;
+            width: 80px;
+        }
+        label { font-size: 0.85rem; color: var(--muted); }
+
+        .metrics {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 12px;
+            margin-top: 16px;
+        }
+        .metric {
+            background: var(--bg);
+            padding: 12px;
+            border-radius: 6px;
+            text-align: center;
+        }
+        .metric-value { font-size: 1.3rem; font-weight: bold; color: var(--accent); }
+        .metric-label { font-size: 0.7rem; color: var(--muted); margin-top: 4px; }
+
+        .explanation {
+            background: var(--bg);
+            border-left: 3px solid var(--accent);
+            padding: 12px 16px;
+            margin-top: 16px;
+            font-size: 0.85rem;
+            line-height: 1.5;
+            color: var(--muted);
+            min-height: 50px;
+        }
+
+        .speed-control {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.8rem;
+            color: var(--muted);
+        }
+        input[type="range"] { width: 100px; accent-color: var(--accent); }
+
+        .size-control {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 16px;
+        }
+        .size-btn {
+            padding: 4px 10px;
+            font-size: 0.8rem;
+        }
+        .size-btn.active { background: var(--accent2); color: var(--bg); border-color: var(--accent2); }
+
+        /* Append animation */
+        .append-zone {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin: 16px 0;
+            padding: 12px;
+            background: var(--bg);
+            border-radius: 6px;
+        }
+        .append-arrow {
+            font-size: 1.5rem;
+            color: var(--green);
+            animation: pulse 1s ease-in-out infinite;
+        }
+        @keyframes pulse { 0%, 100% { opacity: 0.5; } 50% { opacity: 1; } }
+    </style>
+</head>
+<body>
+    <h1>Chapter 01: Flat File Storage</h1>
+    <p class="subtitle">Append orders to a file. Scan everything to find one.</p>
+
+    <!-- File size selector -->
+    <div class="panel">
+        <h2>The File</h2>
+        <div class="size-control">
+            <label>Orders:</label>
+            <button class="size-btn active" onclick="setSize(50)">50</button>
+            <button class="size-btn" onclick="setSize(100)">100</button>
+            <button class="size-btn" onclick="setSize(200)">200</button>
+            <button class="size-btn" onclick="setSize(500)">500</button>
+        </div>
+        <div class="file-strip" id="file-strip"></div>
+
+        <div class="controls">
+            <label>Find order #</label>
+            <input type="number" id="search-id" value="1" min="1">
+            <button onclick="startSearch()">Find by ID (scan)</button>
+            <button onclick="appendOrder()">Append Order</button>
+            <button onclick="resetFile()">Reset</button>
+            <div class="speed-control">
+                <span>Speed:</span>
+                <input type="range" id="speed" min="1" max="30" value="10">
+            </div>
+        </div>
+
+        <div class="metrics">
+            <div class="metric">
+                <div class="metric-value" id="records-scanned">0</div>
+                <div class="metric-label">Records Scanned</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="total-records">0</div>
+                <div class="metric-label">Total Records</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="pages-read">0</div>
+                <div class="metric-label">Pages Read (4KB)</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="read-amp">-</div>
+                <div class="metric-label">Read Amplification</div>
+            </div>
+        </div>
+
+        <div class="explanation" id="explanation">
+            Choose a file size and search for an order. Watch every record being
+            scanned left-to-right. The further right the target, the longer the search.
+            This is O(N) — the search time grows linearly with the number of records.
+        </div>
+    </div>
+
+    <script>
+        let numOrders = 50;
+        let records = [];
+        let animTimer = null;
+        let nextOrderId = 1;
+
+        const strip = document.getElementById('file-strip');
+        const explanation = document.getElementById('explanation');
+
+        function setSize(n) {
+            numOrders = n;
+            document.querySelectorAll('.size-btn').forEach(b => b.classList.remove('active'));
+            event.target.classList.add('active');
+            buildFile();
+        }
+
+        function buildFile() {
+            if (animTimer) { clearTimeout(animTimer); animTimer = null; }
+            strip.innerHTML = '';
+            records = [];
+            nextOrderId = 1;
+
+            for (let i = 0; i < numOrders; i++) {
+                addRecordEl(nextOrderId++);
+            }
+            updateMetrics(0);
+        }
+
+        function addRecordEl(id) {
+            const el = document.createElement('div');
+            el.className = 'record';
+            el.textContent = id;
+            el.title = `Order #${id}`;
+            strip.appendChild(el);
+            records.push({ id, el });
+        }
+
+        function resetFile() {
+            buildFile();
+            explanation.textContent = 'File reset. Each small square is one order record (33 bytes). The entire file must be scanned to find any single order.';
+        }
+
+        function updateMetrics(scanned) {
+            document.getElementById('records-scanned').textContent = scanned;
+            document.getElementById('total-records').textContent = records.length;
+            const pagesRead = Math.ceil((scanned * 33) / 4096);
+            document.getElementById('pages-read').textContent = pagesRead;
+            if (scanned > 0) {
+                document.getElementById('read-amp').textContent = scanned + 'x';
+            } else {
+                document.getElementById('read-amp').textContent = '-';
+            }
+        }
+
+        function startSearch() {
+            if (animTimer) { clearTimeout(animTimer); animTimer = null; }
+
+            const targetId = parseInt(document.getElementById('search-id').value);
+            records.forEach(r => r.el.className = 'record');
+
+            // Mark target
+            const targetRec = records.find(r => r.id === targetId);
+            if (!targetRec) {
+                explanation.textContent = `Order #${targetId} not found in the file!`;
+                return;
+            }
+
+            let idx = 0;
+            let scanned = 0;
+
+            function step() {
+                if (idx >= records.length) {
+                    explanation.textContent = `Order #${targetId} not found after scanning all ${records.length} records. Full scan complete.`;
+                    return;
+                }
+
+                // Remove previous current highlight
+                if (idx > 0) records[idx - 1].el.classList.remove('current');
+
+                const rec = records[idx];
+                rec.el.classList.add('current');
+                rec.el.classList.add('scanned');
+                scanned++;
+                updateMetrics(scanned);
+
+                if (rec.id === targetId) {
+                    rec.el.classList.remove('current');
+                    rec.el.classList.add('found');
+
+                    const position = idx + 1;
+                    const percent = ((position / records.length) * 100).toFixed(0);
+                    explanation.textContent =
+                        `Found order #${targetId} after scanning ${scanned} of ${records.length} records (${percent}% of file). ` +
+                        `Read ${Math.ceil(scanned * 33 / 4096)} pages. ` +
+                        (scanned === records.length ? 'Worst case — target was at the end!' :
+                         scanned <= 3 ? 'Lucky — target was near the beginning.' :
+                         `On average, you scan half the file (${Math.floor(records.length/2)} records).`);
+                    return;
+                }
+
+                const speed = parseInt(document.getElementById('speed').value);
+                const delay = Math.max(5, 150 / speed);
+                animTimer = setTimeout(step, delay);
+                idx++;
+            }
+
+            explanation.textContent = `Scanning for order #${targetId}...`;
+            step();
+        }
+
+        function appendOrder() {
+            const id = nextOrderId++;
+            addRecordEl(id);
+            const el = records[records.length - 1].el;
+            el.classList.add('found');
+            setTimeout(() => el.classList.remove('found'), 500);
+            document.getElementById('total-records').textContent = records.length;
+            document.getElementById('search-id').max = id;
+            explanation.textContent = `Appended order #${id}. O(1) write — just add to the end. The file now has ${records.length} records.`;
+        }
+
+        // Initialize
+        buildFile();
+    </script>
+</body>
+</html>
