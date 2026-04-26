@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Ch04: LSM Tree — OrderDB</title>
+    <style>
+        :root {
+            --bg: #0f1117; --fg: #e2e8f0; --accent: #f59e0b;
+            --accent2: #3b82f6; --surface: #1e2028; --border: #2d3748;
+            --green: #10b981; --red: #ef4444; --muted: #64748b;
+            --purple: #8b5cf6;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: 'SF Mono','Fira Code',monospace; background: var(--bg); color: var(--fg); padding: 24px; max-width: 1200px; margin: 0 auto; }
+        h1 { font-size: 1.5rem; margin-bottom: 4px; color: var(--accent); }
+        .subtitle { color: var(--muted); margin-bottom: 24px; font-size: 0.9rem; }
+        .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 20px; }
+        .panel h2 { font-size: 1.1rem; margin-bottom: 12px; color: var(--accent2); }
+        .controls { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; align-items: center; }
+        button { background: var(--surface); border: 1px solid var(--border); color: var(--fg); padding: 6px 14px; border-radius: 4px; cursor: pointer; font-family: inherit; font-size: 0.85rem; }
+        button:hover { border-color: var(--accent); color: var(--accent); }
+        input[type="number"] { background: var(--bg); border: 1px solid var(--border); color: var(--fg); padding: 6px 10px; border-radius: 4px; font-family: inherit; width: 70px; }
+        label { font-size: 0.85rem; color: var(--muted); }
+
+        .lsm-diagram { display: flex; flex-direction: column; gap: 12px; }
+        .level { display: flex; align-items: center; gap: 12px; }
+        .level-label { width: 100px; font-size: 0.8rem; color: var(--muted); text-align: right; }
+        .level-content { flex: 1; display: flex; gap: 4px; flex-wrap: wrap; min-height: 36px; padding: 6px; background: var(--bg); border-radius: 6px; border: 1px solid var(--border); }
+        .level-content.memtable { border-color: var(--green); }
+        .entry { padding: 2px 6px; border-radius: 3px; font-size: 0.7rem; background: var(--border); transition: all 0.3s; }
+        .entry.new { background: var(--green); color: var(--bg); }
+        .entry.highlight { background: var(--accent); color: var(--bg); }
+        .entry.found { background: var(--accent2); color: var(--fg); font-weight: bold; }
+        .entry.checked { background: var(--purple); color: var(--fg); opacity: 0.7; }
+        .sst-group { display: inline-flex; gap: 2px; padding: 4px 8px; background: var(--surface); border-radius: 4px; border: 1px solid var(--border); }
+        .sst-label { font-size: 0.65rem; color: var(--muted); margin-right: 4px; align-self: center; }
+
+        .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 16px; }
+        .metric { background: var(--bg); padding: 10px; border-radius: 6px; text-align: center; }
+        .metric-value { font-size: 1.2rem; font-weight: bold; color: var(--accent); }
+        .metric-label { font-size: 0.7rem; color: var(--muted); margin-top: 2px; }
+        .explanation { background: var(--bg); border-left: 3px solid var(--accent); padding: 12px 16px; margin-top: 16px; font-size: 0.85rem; line-height: 1.5; color: var(--muted); min-height: 50px; }
+
+        .compact-arrow { font-size: 1.2rem; color: var(--accent); margin: 0 8px; }
+    </style>
+</head>
+<body>
+    <h1>Chapter 04: LSM Tree</h1>
+    <p class="subtitle">Buffer writes in memory, flush sorted runs to disk, merge in background</p>
+
+    <div class="controls">
+        <label>Key:</label>
+        <input type="number" id="key-input" value="1" min="0">
+        <label>Value:</label>
+        <input type="number" id="val-input" value="100" min="0">
+        <button onclick="putKey()">Put</button>
+        <button onclick="getKey()">Get</button>
+        <button onclick="putBatch()">Put 20 Random</button>
+        <button onclick="flushMemtable()">Flush</button>
+        <button onclick="compactAll()">Compact</button>
+        <button onclick="resetAll()">Reset</button>
+    </div>
+
+    <div class="panel">
+        <h2>LSM Tree State</h2>
+        <div class="lsm-diagram" id="lsm-diagram"></div>
+
+        <div class="metrics">
+            <div class="metric">
+                <div class="metric-value" id="m-writes">0</div>
+                <div class="metric-label">Total Writes</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="m-reads">0</div>
+                <div class="metric-label">Total Reads</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="m-flushes">0</div>
+                <div class="metric-label">Flushes</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="m-compactions">0</div>
+                <div class="metric-label">Compactions</div>
+            </div>
+        </div>
+        <div class="explanation" id="explanation">
+            Put keys to fill the memtable. When it's full (8 entries), it auto-flushes
+            to an SSTable. Flush manually to see the process. Compact merges all SSTables
+            into one. Get shows the read path: memtable first, then SSTables newest→oldest.
+        </div>
+    </div>
+
+    <script>
+        const MAX_MEMTABLE = 8;
+        let memtable = []; // sorted [{key, value}]
+        let sstables = []; // newest first, each is [{key, value}]
+        let totalWrites = 0, totalReads = 0, flushCount = 0, compactCount = 0;
+        let nextSstId = 0;
+
+        function sortedInsert(arr, key, value) {
+            const idx = arr.findIndex(e => e.key >= key);
+            if (idx >= 0 && arr[idx].key === key) {
+                arr[idx].value = value;
+            } else if (idx === -1) {
+                arr.push({ key, value });
+            } else {
+                arr.splice(idx, 0, { key, value });
+            }
+        }
+
+        function putKey() {
+            const key = parseInt(document.getElementById('key-input').value);
+            const value = parseInt(document.getElementById('val-input').value);
+            sortedInsert(memtable, key, value);
+            totalWrites++;
+
+            if (memtable.length >= MAX_MEMTABLE) {
+                flushMemtable();
+            }
+            document.getElementById('key-input').value = key + 1;
+            document.getElementById('val-input').value = value + 100;
+            render();
+            document.getElementById('explanation').textContent =
+                `Put key=${key}, value=${value} into memtable. ${memtable.length}/${MAX_MEMTABLE} slots used.`;
+        }
+
+        function getKey() {
+            const key = parseInt(document.getElementById('key-input').value);
+            totalReads++;
+
+            // Check memtable first
+            const memEntry = memtable.find(e => e.key === key);
+            if (memEntry) {
+                render('get', key, 'memtable');
+                document.getElementById('explanation').textContent =
+                    `Found key=${key} in memtable (value=${memEntry.value}). 0 disk reads!`;
+                return;
+            }
+
+            // Check SSTables newest first
+            for (let i = 0; i < sstables.length; i++) {
+                const entry = sstables[i].find(e => e.key === key);
+                if (entry) {
+                    render('get', key, i);
+                    document.getElementById('explanation').textContent =
+                        `Found key=${key} in SSTable #${i} (value=${entry.value}). Checked memtable + ${i + 1} SSTable(s). ${(i + 1) * 2} disk reads (index + data per SSTable).`;
+                    return;
+                }
+            }
+
+            render('get', key, -1);
+            document.getElementById('explanation').textContent =
+                `Key=${key} not found. Checked memtable + ${sstables.length} SSTable(s). Read amplification: ${sstables.length * 2} wasted disk reads!`;
+        }
+
+        function putBatch() {
+            for (let i = 0; i < 20; i++) {
+                const key = Math.floor(Math.random() * 200);
+                const value = key * 10;
+                sortedInsert(memtable, key, value);
+                totalWrites++;
+                if (memtable.length >= MAX_MEMTABLE) {
+                    sstables.unshift([...memtable]);
+                    memtable = [];
+                    flushCount++;
+                    nextSstId++;
+                }
+            }
+            render();
+            document.getElementById('explanation').textContent =
+                `Inserted 20 random keys. ${flushCount} flushes triggered. ${sstables.length} SSTables on disk.`;
+        }
+
+        function flushMemtable() {
+            if (memtable.length === 0) return;
+            sstables.unshift([...memtable]);
+            memtable = [];
+            flushCount++;
+            nextSstId++;
+            render();
+            document.getElementById('explanation').textContent =
+                `Flushed memtable → SSTable #${nextSstId - 1}. Memtable cleared. ${sstables.length} SSTables on disk.`;
+        }
+
+        function compactAll() {
+            if (sstables.length < 2) {
+                document.getElementById('explanation').textContent = 'Need at least 2 SSTables to compact.';
+                return;
+            }
+
+            // Merge all SSTables
+            const merged = [];
+            const seen = new Set();
+            for (const sst of sstables) {
+                for (const e of sst) {
+                    if (!seen.has(e.key)) {
+                        seen.add(e.key);
+                        merged.push({ ...e });
+                    }
+                }
+            }
+            merged.sort((a, b) => a.key - b.key);
+
+            const oldCount = sstables.length;
+            sstables = [merged];
+            compactCount++;
+            nextSstId++;
+            render();
+            document.getElementById('explanation').textContent =
+                `Compacted ${oldCount} SSTables → 1. Merged ${merged.length} unique keys. Read amplification now: max 2 disk reads.`;
+        }
+
+        function resetAll() {
+            memtable = [];
+            sstables = [];
+            totalWrites = totalReads = flushCount = compactCount = 0;
+            nextSstId = 0;
+            render();
+            document.getElementById('explanation').textContent = 'Reset. Start inserting keys to see the LSM tree in action.';
+        }
+
+        function render(mode = null, searchKey = null, foundIn = null) {
+            const diagram = document.getElementById('lsm-diagram');
+            diagram.innerHTML = '';
+
+            // Memtable
+            const memLevel = document.createElement('div');
+            memLevel.className = 'level';
+            memLevel.innerHTML = `<div class="level-label">Memtable<br>(RAM)</div>`;
+            const memContent = document.createElement('div');
+            memContent.className = 'level-content memtable';
+            for (const e of memtable) {
+                const el = document.createElement('span');
+                el.className = 'entry';
+                if (mode === 'get' && e.key === searchKey && foundIn === 'memtable') el.className += ' found';
+                else if (mode === 'get' && foundIn === 'memtable') el.className += ' checked';
+                el.textContent = `${e.key}:${e.value}`;
+                memContent.appendChild(el);
+            }
+            if (memtable.length === 0) memContent.innerHTML = '<span style="color:var(--muted);font-size:0.75rem">empty</span>';
+            memLevel.appendChild(memContent);
+            diagram.appendChild(memLevel);
+
+            // SSTables
+            for (let i = 0; i < sstables.length; i++) {
+                const sstLevel = document.createElement('div');
+                sstLevel.className = 'level';
+                sstLevel.innerHTML = `<div class="level-label">SSTable #${sstables.length - 1 - i}<br>(disk)</div>`;
+                const sstContent = document.createElement('div');
+                sstContent.className = 'level-content';
+
+                const group = document.createElement('div');
+                group.className = 'sst-group';
+                for (const e of sstables[i]) {
+                    const el = document.createElement('span');
+                    el.className = 'entry';
+                    if (mode === 'get' && e.key === searchKey && foundIn === i) el.className += ' found';
+                    else if (mode === 'get' && typeof foundIn === 'number' && i <= foundIn) el.className += ' checked';
+                    else if (mode === 'get' && foundIn === -1) el.className += ' checked';
+                    el.textContent = `${e.key}:${e.value}`;
+                    group.appendChild(el);
+                }
+                sstContent.appendChild(group);
+                sstLevel.appendChild(sstContent);
+                diagram.appendChild(sstLevel);
+            }
+
+            document.getElementById('m-writes').textContent = totalWrites;
+            document.getElementById('m-reads').textContent = totalReads;
+            document.getElementById('m-flushes').textContent = flushCount;
+            document.getElementById('m-compactions').textContent = compactCount;
+        }
+
+        render();
+    </script>
+</body>
+</html>
