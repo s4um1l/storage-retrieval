@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Ch00: Memory Hierarchy & Disk I/O — OrderDB</title>
+    <style>
+        :root {
+            --bg: #0f1117;
+            --fg: #e2e8f0;
+            --accent: #f59e0b;
+            --accent2: #3b82f6;
+            --surface: #1e2028;
+            --border: #2d3748;
+            --green: #10b981;
+            --red: #ef4444;
+            --muted: #64748b;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+            background: var(--bg);
+            color: var(--fg);
+            padding: 24px;
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+        h1 { font-size: 1.5rem; margin-bottom: 4px; color: var(--accent); }
+        .subtitle { color: var(--muted); margin-bottom: 24px; font-size: 0.9rem; }
+        .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+        .panel {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 20px;
+        }
+        .panel h2 { font-size: 1.1rem; margin-bottom: 16px; color: var(--accent2); }
+
+        /* Memory hierarchy bars */
+        .level {
+            display: flex;
+            align-items: center;
+            margin-bottom: 10px;
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+        .level:hover { opacity: 0.8; }
+        .level-name {
+            width: 160px;
+            font-size: 0.85rem;
+            color: var(--fg);
+        }
+        .level-bar-bg {
+            flex: 1;
+            height: 24px;
+            background: var(--bg);
+            border-radius: 4px;
+            overflow: hidden;
+            position: relative;
+        }
+        .level-bar {
+            height: 100%;
+            border-radius: 4px;
+            transition: width 0.8s ease-out;
+            display: flex;
+            align-items: center;
+            padding-left: 8px;
+            font-size: 0.75rem;
+            color: var(--bg);
+            font-weight: bold;
+        }
+        .level-latency {
+            width: 80px;
+            text-align: right;
+            font-size: 0.8rem;
+            color: var(--muted);
+            margin-left: 8px;
+        }
+
+        /* Fetch animation */
+        .fetch-indicator {
+            position: absolute;
+            right: 8px;
+            top: 50%;
+            transform: translateY(-50%);
+            font-size: 0.7rem;
+            color: var(--bg);
+            opacity: 0;
+            transition: opacity 0.3s;
+        }
+        .fetching .fetch-indicator { opacity: 1; }
+
+        /* Page visualization */
+        .page-grid {
+            display: grid;
+            grid-template-columns: repeat(16, 1fr);
+            gap: 2px;
+            margin: 16px 0;
+        }
+        .page-cell {
+            aspect-ratio: 1;
+            background: var(--border);
+            border-radius: 2px;
+            transition: background 0.15s;
+            position: relative;
+        }
+        .page-cell.read-seq { background: var(--green); }
+        .page-cell.read-rand { background: var(--accent); }
+        .page-cell.current { background: var(--accent2); box-shadow: 0 0 8px var(--accent2); }
+
+        /* Controls */
+        .controls {
+            display: flex;
+            gap: 8px;
+            margin: 16px 0;
+            flex-wrap: wrap;
+        }
+        button {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            color: var(--fg);
+            padding: 6px 14px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-family: inherit;
+            font-size: 0.85rem;
+        }
+        button:hover { border-color: var(--accent); color: var(--accent); }
+        button.active { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+
+        /* Metrics */
+        .metrics {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+            margin-top: 16px;
+        }
+        .metric {
+            background: var(--bg);
+            padding: 12px;
+            border-radius: 6px;
+            text-align: center;
+        }
+        .metric-value {
+            font-size: 1.4rem;
+            font-weight: bold;
+            color: var(--accent);
+        }
+        .metric-label {
+            font-size: 0.75rem;
+            color: var(--muted);
+            margin-top: 4px;
+        }
+
+        /* Explanation */
+        .explanation {
+            background: var(--bg);
+            border-left: 3px solid var(--accent);
+            padding: 12px 16px;
+            margin-top: 16px;
+            font-size: 0.85rem;
+            line-height: 1.5;
+            color: var(--muted);
+            min-height: 60px;
+        }
+
+        .speed-control {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-top: 12px;
+            font-size: 0.8rem;
+            color: var(--muted);
+        }
+        input[type="range"] {
+            flex: 1;
+            accent-color: var(--accent);
+        }
+
+        @media (max-width: 800px) {
+            .panels { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+    <h1>Chapter 00: Foundations</h1>
+    <p class="subtitle">Memory hierarchy, pages, and the cost of I/O</p>
+
+    <div class="panels">
+        <!-- Left panel: Memory hierarchy -->
+        <div class="panel">
+            <h2>Memory Hierarchy</h2>
+            <p style="font-size: 0.8rem; color: var(--muted); margin-bottom: 16px;">
+                Click a level to "fetch" data. Watch the latency difference.
+            </p>
+            <div id="hierarchy"></div>
+            <div class="explanation" id="hier-explanation">
+                Click any level to simulate a data fetch. The bar width shows
+                latency on a logarithmic scale — notice how each level is an
+                order of magnitude slower than the last.
+            </div>
+        </div>
+
+        <!-- Right panel: Sequential vs Random I/O -->
+        <div class="panel">
+            <h2>Sequential vs Random Page Reads</h2>
+            <p style="font-size: 0.8rem; color: var(--muted); margin-bottom: 12px;">
+                64 pages of order data. Watch how read patterns differ.
+            </p>
+            <div class="page-grid" id="page-grid"></div>
+            <div class="controls">
+                <button id="btn-seq" onclick="startSequential()">Sequential Read</button>
+                <button id="btn-rand" onclick="startRandom()">Random Read</button>
+                <button onclick="resetPages()">Reset</button>
+            </div>
+            <div class="speed-control">
+                <span>Speed:</span>
+                <input type="range" id="speed" min="1" max="20" value="5">
+                <span id="speed-label">5x</span>
+            </div>
+            <div class="metrics">
+                <div class="metric">
+                    <div class="metric-value" id="pages-read">0</div>
+                    <div class="metric-label">Pages Read</div>
+                </div>
+                <div class="metric">
+                    <div class="metric-value" id="total-seeks">0</div>
+                    <div class="metric-label">Disk Seeks</div>
+                </div>
+                <div class="metric">
+                    <div class="metric-value" id="cache-hits">0</div>
+                    <div class="metric-label">Cache Hits</div>
+                </div>
+                <div class="metric">
+                    <div class="metric-value" id="elapsed-time">0 μs</div>
+                    <div class="metric-label">Simulated Time</div>
+                </div>
+            </div>
+            <div class="explanation" id="io-explanation">
+                Sequential reads are faster because: (1) the OS prefetches
+                upcoming pages, (2) SSDs can pipeline adjacent reads, (3) HDDs
+                avoid physical head movement. This is why storage engines
+                optimize for sequential access patterns.
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ── Memory Hierarchy ──
+        const levels = [
+            { name: 'L1 Cache', latency: '1 ns', ns: 1, color: '#10b981' },
+            { name: 'L2 Cache', latency: '4 ns', ns: 4, color: '#34d399' },
+            { name: 'L3 Cache', latency: '12 ns', ns: 12, color: '#3b82f6' },
+            { name: 'RAM', latency: '100 ns', ns: 100, color: '#6366f1' },
+            { name: 'SSD (random)', latency: '100 μs', ns: 100000, color: '#f59e0b' },
+            { name: 'SSD (sequential)', latency: '25 μs', ns: 25000, color: '#fbbf24' },
+            { name: 'HDD (random)', latency: '10 ms', ns: 10000000, color: '#ef4444' },
+            { name: 'HDD (sequential)', latency: '200 μs', ns: 200000, color: '#f87171' },
+        ];
+
+        const maxLog = Math.log10(10000000);
+        const hierEl = document.getElementById('hierarchy');
+        const hierExpl = document.getElementById('hier-explanation');
+
+        levels.forEach((level, i) => {
+            const pct = (Math.log10(Math.max(1, level.ns)) / maxLog) * 100;
+            const div = document.createElement('div');
+            div.className = 'level';
+            div.innerHTML = `
+                <span class="level-name">${level.name}</span>
+                <div class="level-bar-bg">
+                    <div class="level-bar" style="width: ${pct}%; background: ${level.color};">
+                        ${level.latency}
+                    </div>
+                    <span class="fetch-indicator">FETCHING...</span>
+                </div>
+                <span class="level-latency">${level.latency}</span>
+            `;
+            div.onclick = () => simulateFetch(i);
+            hierEl.appendChild(div);
+        });
+
+        function simulateFetch(idx) {
+            const level = levels[idx];
+            const allLevels = hierEl.querySelectorAll('.level');
+
+            // Flash each level up to idx
+            allLevels.forEach(l => l.querySelector('.level-bar-bg').classList.remove('fetching'));
+
+            let step = 0;
+            const animate = () => {
+                if (step <= idx) {
+                    allLevels[step].querySelector('.level-bar-bg').classList.add('fetching');
+                    step++;
+                    setTimeout(animate, 150 + step * 100);
+                } else {
+                    setTimeout(() => {
+                        allLevels.forEach(l => l.querySelector('.level-bar-bg').classList.remove('fetching'));
+                    }, 500);
+                }
+            };
+            animate();
+
+            const explanations = {
+                0: 'L1 cache: 1ns. Sits right next to the CPU core. Holds ~64KB. This is where your hot loop variables live.',
+                1: 'L2 cache: 4ns. Per-core, ~256KB. Still on the CPU die. A cache miss here goes to L3.',
+                2: 'L3 cache: 12ns. Shared across cores, ~8-32MB. Last line of defense before RAM.',
+                3: 'RAM: 100ns. 100x slower than L1. An in-memory hash table lookup costs this. Our hash index (ch02) pays this cost per lookup.',
+                4: 'SSD random read: 100μs. 100,000x slower than L1. THIS is why we need indexes — a full scan reads thousands of these pages.',
+                5: 'SSD sequential: 25μs per 4KB page. 4x faster than random. This is why LSM trees (ch04) only do sequential writes.',
+                6: 'HDD random read: 10ms. The physical read head must move. A single query doing 100 random reads takes a full second.',
+                7: 'HDD sequential: 200μs. Much better than random, but still 2000x slower than RAM. HDDs reward sequential access even more than SSDs.',
+            };
+            hierExpl.textContent = explanations[idx];
+        }
+
+        // ── Page Grid: Sequential vs Random I/O ──
+        const NUM_PAGES = 64;
+        const gridEl = document.getElementById('page-grid');
+        const cells = [];
+        let animTimer = null;
+
+        // Metrics state
+        let pagesRead = 0;
+        let totalSeeks = 0;
+        let cacheHits = 0;
+        let simTime = 0;  // in μs
+
+        for (let i = 0; i < NUM_PAGES; i++) {
+            const cell = document.createElement('div');
+            cell.className = 'page-cell';
+            cell.title = `Page ${i}`;
+            gridEl.appendChild(cell);
+            cells.push(cell);
+        }
+
+        function resetPages() {
+            if (animTimer) clearTimeout(animTimer);
+            animTimer = null;
+            cells.forEach(c => c.className = 'page-cell');
+            pagesRead = 0;
+            totalSeeks = 0;
+            cacheHits = 0;
+            simTime = 0;
+            updateMetrics();
+            document.getElementById('btn-seq').classList.remove('active');
+            document.getElementById('btn-rand').classList.remove('active');
+            document.getElementById('io-explanation').textContent =
+                'Sequential reads are faster because: (1) the OS prefetches upcoming pages, ' +
+                '(2) SSDs can pipeline adjacent reads, (3) HDDs avoid physical head movement.';
+        }
+
+        function updateMetrics() {
+            document.getElementById('pages-read').textContent = pagesRead;
+            document.getElementById('total-seeks').textContent = totalSeeks;
+            document.getElementById('cache-hits').textContent = cacheHits;
+            const timeStr = simTime >= 1000 ? `${(simTime / 1000).toFixed(1)} ms` : `${simTime} μs`;
+            document.getElementById('elapsed-time').textContent = timeStr;
+        }
+
+        function getSpeed() {
+            return parseInt(document.getElementById('speed').value);
+        }
+
+        document.getElementById('speed').oninput = function() {
+            document.getElementById('speed-label').textContent = this.value + 'x';
+        };
+
+        function startSequential() {
+            resetPages();
+            document.getElementById('btn-seq').classList.add('active');
+            const order = Array.from({length: NUM_PAGES}, (_, i) => i);
+            let lastPage = -1;
+
+            function step(idx) {
+                if (idx >= order.length) {
+                    document.getElementById('io-explanation').textContent =
+                        `Sequential read complete! ${pagesRead} pages, ${totalSeeks} seeks, ` +
+                        `${cacheHits} cache hits (prefetched). Simulated time: ${simTime >= 1000 ? (simTime/1000).toFixed(1) + ' ms' : simTime + ' μs'}.`;
+                    return;
+                }
+                const page = order[idx];
+                cells.forEach(c => c.classList.remove('current'));
+                cells[page].classList.add('current');
+                cells[page].classList.add('read-seq');
+                pagesRead++;
+
+                // Sequential: OS prefetches, so most reads hit page cache
+                if (page === lastPage + 1 && idx > 0) {
+                    cacheHits++;
+                    simTime += 1;  // 1μs for cached page
+                } else {
+                    totalSeeks++;
+                    simTime += 25;  // 25μs for sequential SSD read
+                }
+                lastPage = page;
+                updateMetrics();
+
+                const delay = Math.max(10, 200 / getSpeed());
+                animTimer = setTimeout(() => step(idx + 1), delay);
+            }
+            step(0);
+        }
+
+        function startRandom() {
+            resetPages();
+            document.getElementById('btn-rand').classList.add('active');
+
+            // Fisher-Yates shuffle with seeded pseudo-random
+            const order = Array.from({length: NUM_PAGES}, (_, i) => i);
+            let seed = 42;
+            function rand() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+            for (let i = order.length - 1; i > 0; i--) {
+                const j = Math.floor(rand() * (i + 1));
+                [order[i], order[j]] = [order[j], order[i]];
+            }
+
+            let lastPage = -1;
+            function step(idx) {
+                if (idx >= order.length) {
+                    document.getElementById('io-explanation').textContent =
+                        `Random read complete! ${pagesRead} pages, ${totalSeeks} seeks, ` +
+                        `${cacheHits} cache hits. Simulated time: ${simTime >= 1000 ? (simTime/1000).toFixed(1) + ' ms' : simTime + ' μs'}. ` +
+                        `Compare with sequential — same data, much more I/O cost!`;
+                    return;
+                }
+                const page = order[idx];
+                cells.forEach(c => c.classList.remove('current'));
+                cells[page].classList.add('current');
+                cells[page].classList.add('read-rand');
+                pagesRead++;
+
+                // Random: almost every read is a seek
+                if (Math.abs(page - lastPage) <= 1 && lastPage >= 0) {
+                    cacheHits++;
+                    simTime += 5;
+                } else {
+                    totalSeeks++;
+                    simTime += 100;  // 100μs random SSD read
+                }
+                lastPage = page;
+                updateMetrics();
+
+                const delay = Math.max(10, 200 / getSpeed());
+                animTimer = setTimeout(() => step(idx + 1), delay);
+            }
+            step(0);
+        }
+    </script>
+</body>
+</html>
