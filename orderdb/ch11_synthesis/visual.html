@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OrderDB — Interactive Decision Tree</title>
+<style>
+  :root {
+    --bg: #1a1a2e;
+    --surface: #16213e;
+    --card: #0f3460;
+    --accent: #e94560;
+    --text: #eee;
+    --muted: #a0a0b8;
+    --green: #4ecca3;
+    --blue: #7ec8e3;
+    --yellow: #f5c542;
+    --radius: 8px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+    min-height: 100vh;
+  }
+  .container { max-width: 900px; margin: 0 auto; padding: 2rem 1.5rem; }
+  h1 { font-size: 2rem; margin-bottom: 0.25rem; }
+  h1 span { color: var(--accent); }
+  .subtitle { color: var(--muted); margin-bottom: 2rem; font-size: 1.1rem; }
+  h2 { font-size: 1.4rem; margin: 2rem 0 1rem; color: var(--blue); }
+
+  /* Decision Tree */
+  .question-card {
+    background: var(--surface);
+    border: 1px solid var(--card);
+    border-radius: var(--radius);
+    padding: 1.5rem;
+    margin-bottom: 1.5rem;
+  }
+  .question-card h3 { color: var(--yellow); margin-bottom: 1rem; font-size: 1.1rem; }
+  .options { display: flex; gap: 1rem; flex-wrap: wrap; }
+  .option-btn {
+    background: var(--card);
+    border: 2px solid transparent;
+    border-radius: var(--radius);
+    color: var(--text);
+    padding: 0.75rem 1.5rem;
+    cursor: pointer;
+    font-size: 1rem;
+    transition: border-color 0.2s, background 0.2s;
+  }
+  .option-btn:hover { border-color: var(--accent); }
+  .option-btn.selected { border-color: var(--green); background: #0a4a3a; }
+
+  /* Result */
+  .result {
+    background: var(--surface);
+    border: 2px solid var(--green);
+    border-radius: var(--radius);
+    padding: 1.5rem;
+    margin-top: 1.5rem;
+    display: none;
+  }
+  .result.visible { display: block; }
+  .result h3 { color: var(--green); margin-bottom: 0.75rem; }
+  .result .approach { font-size: 1.2rem; font-weight: bold; color: var(--text); }
+  .result .detail { color: var(--muted); margin-top: 0.5rem; }
+  .result .example { margin-top: 0.5rem; }
+  .result .example strong { color: var(--yellow); }
+  .result .chapters { margin-top: 0.75rem; }
+  .chapter-tag {
+    display: inline-block;
+    background: var(--card);
+    border-radius: 4px;
+    padding: 0.25rem 0.75rem;
+    margin: 0.25rem 0.25rem 0.25rem 0;
+    font-size: 0.9rem;
+    color: var(--blue);
+  }
+  .reset-btn {
+    background: var(--accent);
+    border: none;
+    border-radius: var(--radius);
+    color: white;
+    padding: 0.5rem 1.25rem;
+    cursor: pointer;
+    font-size: 0.95rem;
+    margin-top: 1rem;
+  }
+  .reset-btn:hover { opacity: 0.85; }
+
+  /* Architecture Diagram */
+  .arch-diagram {
+    background: var(--surface);
+    border-radius: var(--radius);
+    padding: 1.5rem;
+    font-family: 'Courier New', monospace;
+    font-size: 0.85rem;
+    line-height: 1.4;
+    overflow-x: auto;
+    white-space: pre;
+    color: var(--muted);
+    border: 1px solid var(--card);
+  }
+  .arch-diagram .highlight { color: var(--green); font-weight: bold; }
+  .arch-diagram .component { color: var(--blue); }
+  .arch-diagram .label { color: var(--yellow); }
+
+  /* Comparison Table */
+  .comp-table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.9rem; }
+  .comp-table th {
+    background: var(--card);
+    padding: 0.6rem 0.75rem;
+    text-align: left;
+    color: var(--blue);
+    border-bottom: 2px solid var(--accent);
+  }
+  .comp-table td {
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid #2a2a4a;
+    color: var(--muted);
+  }
+  .comp-table tr:hover td { background: rgba(78, 204, 163, 0.05); }
+  .comp-table td:first-child { color: var(--text); font-weight: 500; }
+
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>Order<span>DB</span> Decision Tree</h1>
+<p class="subtitle">Answer three questions to get a storage engine recommendation.</p>
+
+<!-- Question 1 -->
+<div class="question-card" id="q1">
+  <h3>1. What is your read/write ratio?</h3>
+  <div class="options">
+    <button class="option-btn" onclick="answer(1, 'read_heavy')">Read-heavy (mostly lookups)</button>
+    <button class="option-btn" onclick="answer(1, 'write_heavy')">Write-heavy (mostly inserts)</button>
+  </div>
+</div>
+
+<!-- Question 2 -->
+<div class="question-card hidden" id="q2">
+  <h3>2. Do you need range queries (scans over sorted data)?</h3>
+  <div class="options">
+    <button class="option-btn" onclick="answer(2, true)">Yes, range queries</button>
+    <button class="option-btn" onclick="answer(2, false)">No, point lookups only</button>
+  </div>
+</div>
+
+<!-- Question 3 -->
+<div class="question-card hidden" id="q3">
+  <h3>3. How large is your dataset?</h3>
+  <div class="options">
+    <button class="option-btn" onclick="answer(3, 'small')">Small (fits in memory)</button>
+    <button class="option-btn" onclick="answer(3, 'large')">Large (exceeds memory)</button>
+  </div>
+</div>
+
+<!-- Result -->
+<div class="result" id="result">
+  <h3>Recommendation</h3>
+  <div class="approach" id="rec-approach"></div>
+  <div class="detail" id="rec-reason"></div>
+  <div class="example"><strong>Real-world examples:</strong> <span id="rec-example"></span></div>
+  <div class="chapters" id="rec-chapters"></div>
+  <button class="reset-btn" onclick="resetTree()">Start Over</button>
+</div>
+
+<!-- Architecture -->
+<h2>Architecture Diagram</h2>
+<div class="arch-diagram"><span class="label">  Write Path</span>                          <span class="label">Read Path</span>
+
+  Client                              Client
+    |                                   |
+    v                                   v
+  <span class="component">[ WAL (ch06) ]</span>  ---- durability ---->  <span class="component">[ Memtable (ch04) ]</span>
+    |                                   |
+    v                                   v (miss)
+  <span class="component">[ Memtable (ch04) ]</span>                   <span class="component">[ Bloom Filter (ch05) ]</span>
+    |                                   |
+    v (full)                            v (maybe)
+  <span class="component">[ SSTable (ch04) ]</span>                    <span class="component">[ SSTable (ch04) ]</span>
+    |                                   |
+    +--- <span class="component">[ Bloom Filter (ch05) ]</span>       v (found)
+                                     Return value
+
+  <span class="label">Secondary Index:</span>  <span class="component">B-tree (ch03)</span> maps non-primary keys to primary keys
+  <span class="label">Crash Recovery:</span>   Replay <span class="component">WAL</span> -> Rebuild <span class="component">Memtable</span> -> Resume
+  <span class="label">Concurrency:</span>      <span class="component">MVCC (ch07)</span> for snapshot isolation
+  <span class="label">Scale:</span>            <span class="component">Sharding (ch08)</span> + <span class="component">Replication (ch09)</span>
+  <span class="label">Optimization:</span>     <span class="component">Query Planner (ch10)</span> picks the best access path</div>
+
+<!-- Comparison -->
+<h2>Complete Comparison</h2>
+<table class="comp-table">
+  <thead>
+    <tr>
+      <th>Chapter</th>
+      <th>Structure</th>
+      <th>Writes</th>
+      <th>Reads</th>
+      <th>Range</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr><td>ch01 Flat File</td><td>Append log</td><td>O(1)</td><td>O(N)</td><td>O(N)</td></tr>
+    <tr><td>ch02 Hash Index</td><td>Hash table</td><td>O(1)</td><td>O(1)*</td><td>O(N)</td></tr>
+    <tr><td>ch03 B-Tree</td><td>Balanced tree</td><td>O(log N)</td><td>O(log N)</td><td>O(log N + k)</td></tr>
+    <tr><td>ch04 LSM Tree</td><td>Memtable + SST</td><td>O(1) amort</td><td>O(log N)*</td><td>O(N)*</td></tr>
+    <tr><td>ch05 Bloom Filter</td><td>Bit array</td><td>O(k)</td><td>O(k)</td><td>N/A</td></tr>
+    <tr><td>ch06 WAL</td><td>Append log</td><td>O(1)</td><td>N/A</td><td>N/A</td></tr>
+    <tr><td>ch07 MVCC</td><td>Versioned store</td><td>+ version overhead</td><td>Snapshot</td><td>Snapshot</td></tr>
+    <tr><td>ch08 Sharding</td><td>Partitioned</td><td>O(1) routing</td><td>O(1) routing</td><td>Scatter-gather</td></tr>
+    <tr><td>ch09 Replication</td><td>Copies</td><td>Leader write</td><td>Any replica</td><td>Any replica</td></tr>
+    <tr><td>ch10 Query Planner</td><td>Optimizer</td><td>N/A</td><td>Best plan</td><td>Best plan</td></tr>
+  </tbody>
+</table>
+
+</div>
+
+<script>
+const answers = {};
+
+const recommendations = {
+  'read_heavy_true_large':  { approach: 'B-tree + WAL', reason: 'B-trees give O(log N) point reads and efficient sorted range scans via the leaf chain. WAL ensures crash safety. This is the PostgreSQL / MySQL approach.', example: 'PostgreSQL, MySQL/InnoDB, MongoDB (WiredTiger)', chapters: ['ch03 B-Tree', 'ch06 WAL'] },
+  'read_heavy_true_small':  { approach: 'B-tree (in-memory friendly)', reason: 'Small datasets fit in the OS page cache, so B-tree reads rarely hit disk. The leaf chain handles range queries efficiently. SQLite uses this approach.', example: 'SQLite, embedded databases', chapters: ['ch03 B-Tree'] },
+  'read_heavy_false_large': { approach: 'Hash Index + WAL', reason: 'O(1) point lookups with no range query overhead. WAL for durability on large datasets. Like a persistent key-value store.', example: 'Memcached with persistence, Bitcask', chapters: ['ch02 Hash Index', 'ch06 WAL'] },
+  'read_heavy_false_small': { approach: 'Hash Index (in-memory)', reason: 'Pure O(1) lookups in RAM. No disk, no WAL needed for small ephemeral data. The fastest possible reads.', example: 'Redis, Memcached', chapters: ['ch02 Hash Index'] },
+  'write_heavy_true_large': { approach: 'LSM Tree + Bloom Filters + WAL', reason: 'LSM trees turn random writes into sequential I/O. Bloom filters reduce read amplification across SSTables. WAL for crash safety. This is the RocksDB / Cassandra approach.', example: 'RocksDB, LevelDB, Cassandra, ScyllaDB', chapters: ['ch04 LSM Tree', 'ch05 Bloom Filter', 'ch06 WAL'] },
+  'write_heavy_true_small': { approach: 'LSM Tree (compact)', reason: 'Write-optimized with sorted output for range queries. Small data means fewer levels and fast compaction.', example: 'LevelDB, embedded RocksDB', chapters: ['ch04 LSM Tree', 'ch05 Bloom Filter'] },
+  'write_heavy_false_large': { approach: 'Append-only Log + Hash Index', reason: 'Fastest possible writes (sequential append). Hash index for O(1) point reads. No range query support needed.', example: 'Bitcask (Riak), Kafka (append-only)', chapters: ['ch01 Flat File', 'ch02 Hash Index'] },
+  'write_heavy_false_small': { approach: 'Append-only Flat File', reason: 'Simplest possible storage. Just append and go. For small data without range queries, this is all you need.', example: 'Log files, event streams, write-ahead logs', chapters: ['ch01 Flat File'] },
+};
+
+function answer(question, value) {
+  answers[question] = value;
+
+  // Highlight selected
+  const card = document.getElementById('q' + question);
+  card.querySelectorAll('.option-btn').forEach(b => b.classList.remove('selected'));
+  event.target.classList.add('selected');
+
+  if (question === 1) {
+    document.getElementById('q2').classList.remove('hidden');
+  } else if (question === 2) {
+    document.getElementById('q3').classList.remove('hidden');
+  } else if (question === 3) {
+    showResult();
+  }
+}
+
+function showResult() {
+  const key = answers[1] + '_' + answers[2] + '_' + answers[3];
+  const rec = recommendations[key];
+  if (!rec) return;
+
+  document.getElementById('rec-approach').textContent = rec.approach;
+  document.getElementById('rec-reason').textContent = rec.reason;
+  document.getElementById('rec-example').textContent = rec.example;
+
+  const chaptersDiv = document.getElementById('rec-chapters');
+  chaptersDiv.innerHTML = '';
+  rec.chapters.forEach(ch => {
+    const tag = document.createElement('span');
+    tag.className = 'chapter-tag';
+    tag.textContent = ch;
+    chaptersDiv.appendChild(tag);
+  });
+
+  document.getElementById('result').classList.add('visible');
+}
+
+function resetTree() {
+  Object.keys(answers).forEach(k => delete answers[k]);
+  document.getElementById('q2').classList.add('hidden');
+  document.getElementById('q3').classList.add('hidden');
+  document.getElementById('result').classList.remove('visible');
+  document.querySelectorAll('.option-btn').forEach(b => b.classList.remove('selected'));
+}
+</script>
+</body>
+</html>
