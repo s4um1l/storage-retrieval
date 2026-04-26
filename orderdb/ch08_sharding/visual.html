@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Ch08: Sharding — OrderDB</title>
+    <style>
+        :root { --bg: #0f1117; --fg: #e2e8f0; --accent: #f59e0b; --accent2: #3b82f6; --surface: #1e2028; --border: #2d3748; --green: #10b981; --red: #ef4444; --muted: #64748b; --purple: #8b5cf6; --cyan: #06b6d4; }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: 'SF Mono','Fira Code',monospace; background: var(--bg); color: var(--fg); padding: 24px; max-width: 1200px; margin: 0 auto; }
+        h1 { font-size: 1.5rem; margin-bottom: 4px; color: var(--accent); }
+        .subtitle { color: var(--muted); margin-bottom: 24px; font-size: 0.9rem; }
+        .layout { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+        .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 20px; }
+        .panel h2 { font-size: 1rem; margin-bottom: 12px; color: var(--accent2); }
+        .controls { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; align-items: center; }
+        button { background: var(--surface); border: 1px solid var(--border); color: var(--fg); padding: 6px 14px; border-radius: 4px; cursor: pointer; font-family: inherit; font-size: 0.85rem; transition: all 0.15s; }
+        button:hover { border-color: var(--accent); color: var(--accent); }
+        button.active { background: var(--accent2); border-color: var(--accent2); color: var(--fg); }
+        button.danger { border-color: var(--red); color: var(--red); }
+        button.danger:hover { background: var(--red); color: var(--bg); }
+        select { background: var(--bg); border: 1px solid var(--border); color: var(--fg); padding: 6px 10px; border-radius: 4px; font-family: inherit; }
+        label { font-size: 0.85rem; color: var(--muted); }
+
+        .shards-container { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+        .shard-box { background: var(--bg); border: 2px solid var(--border); border-radius: 8px; padding: 12px; text-align: center; min-height: 160px; position: relative; transition: all 0.3s; }
+        .shard-box .shard-label { font-size: 0.8rem; color: var(--accent2); margin-bottom: 8px; font-weight: bold; }
+        .shard-box .shard-count { font-size: 1.4rem; font-weight: bold; color: var(--fg); }
+        .shard-box .shard-ops { font-size: 0.75rem; color: var(--muted); margin-top: 4px; }
+        .shard-box .shard-bar { height: 8px; background: var(--border); border-radius: 4px; margin-top: 8px; overflow: hidden; }
+        .shard-box .shard-bar-fill { height: 100%; border-radius: 4px; transition: width 0.3s, background 0.3s; }
+        .shard-box .order-anim { position: absolute; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); opacity: 0; }
+
+        .heatmap { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-top: 12px; }
+        .heat-cell { height: 40px; border-radius: 4px; display: flex; align-items: center; justify-content: center; font-size: 0.7rem; font-weight: bold; transition: background 0.3s; }
+
+        .order-stream { position: relative; height: 60px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; margin-bottom: 16px; overflow: hidden; }
+        .order-dot { position: absolute; width: 10px; height: 10px; border-radius: 50%; top: 50%; transform: translateY(-50%); transition: left 0.8s ease-in-out, opacity 0.3s; }
+
+        .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 16px; }
+        .metric { background: var(--bg); padding: 10px; border-radius: 6px; text-align: center; }
+        .metric-value { font-size: 1.1rem; font-weight: bold; color: var(--accent); }
+        .metric-label { font-size: 0.65rem; color: var(--muted); margin-top: 2px; }
+
+        .log { max-height: 200px; overflow-y: auto; font-size: 0.75rem; }
+        .log-entry { padding: 3px 8px; margin-bottom: 2px; background: var(--bg); border-radius: 3px; border-left: 3px solid var(--border); }
+
+        .explanation { background: var(--bg); border-left: 3px solid var(--accent); padding: 12px 16px; margin-top: 16px; font-size: 0.85rem; line-height: 1.5; color: var(--muted); min-height: 50px; }
+
+        @media (max-width: 800px) { .layout { grid-template-columns: 1fr; } .shards-container { grid-template-columns: repeat(2, 1fr); } }
+    </style>
+</head>
+<body>
+    <h1>Chapter 08: Sharding</h1>
+    <p class="subtitle">Partitioning data across multiple nodes to scale beyond one machine.</p>
+
+    <div class="controls">
+        <button id="btn-range" class="active" onclick="setMode('range')">Range Partition</button>
+        <button id="btn-hash" onclick="setMode('hash')">Hash Partition</button>
+        <span style="color:var(--muted); margin: 0 8px;">|</span>
+        <label>Distribution:</label>
+        <select id="dist-select" onchange="setDistribution(this.value)">
+            <option value="uniform">Uniform</option>
+            <option value="zipf">Zipf (skewed)</option>
+            <option value="sequential">Sequential</option>
+        </select>
+        <span style="color:var(--muted); margin: 0 8px;">|</span>
+        <button onclick="startStream()">Stream Orders</button>
+        <button onclick="sendBurst()">Burst (100)</button>
+        <button class="danger" onclick="resetAll()">Reset</button>
+    </div>
+
+    <div class="order-stream" id="order-stream"></div>
+
+    <div class="shards-container" id="shards"></div>
+
+    <div class="layout">
+        <div class="panel">
+            <h2>Shard Load Heatmap</h2>
+            <div class="heatmap" id="heatmap"></div>
+            <div class="metrics" id="metrics">
+                <div class="metric"><div class="metric-value" id="m-total">0</div><div class="metric-label">Total Orders</div></div>
+                <div class="metric"><div class="metric-value" id="m-imbalance">0.0x</div><div class="metric-label">Load Imbalance</div></div>
+                <div class="metric"><div class="metric-value" id="m-hottest">-</div><div class="metric-label">Hottest Shard</div></div>
+            </div>
+        </div>
+        <div class="panel">
+            <h2>Operation Log</h2>
+            <div class="log" id="log"></div>
+        </div>
+    </div>
+
+    <div class="explanation" id="explanation">
+        Click <strong>Stream Orders</strong> to see orders flow into shards. Toggle between
+        <strong>Range</strong> and <strong>Hash</strong> partitioning to compare distribution.
+        Try <strong>Zipf</strong> distribution with Range partitioning to see hot spots.
+    </div>
+
+<script>
+const NUM_SHARDS = 4;
+const SPLIT_POINTS = [250, 500, 750];
+const SHARD_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444'];
+
+let mode = 'range';
+let distribution = 'uniform';
+let shardData = Array(NUM_SHARDS).fill(0);
+let shardOps = Array(NUM_SHARDS).fill(0);
+let totalOrders = 0;
+let nextOrderId = 0;
+let streamInterval = null;
+let animDots = [];
+
+function md5hash(key) {
+    // Simple deterministic hash for visualization (not crypto)
+    let h = 0x811c9dc5;
+    const s = String(key);
+    for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
+    }
+    return Math.abs(h);
+}
+
+function shardFor(key) {
+    if (mode === 'range') {
+        for (let i = 0; i < SPLIT_POINTS.length; i++) {
+            if (key < SPLIT_POINTS[i]) return i;
+        }
+        return NUM_SHARDS - 1;
+    } else {
+        return md5hash(key) % NUM_SHARDS;
+    }
+}
+
+function generateKey() {
+    nextOrderId++;
+    if (distribution === 'uniform') {
+        return Math.floor(Math.random() * 1000);
+    } else if (distribution === 'zipf') {
+        // Pareto-like: heavily biased toward low values
+        const u = Math.random();
+        return Math.min(Math.floor(Math.pow(u, -1/1.5) - 1), 999);
+    } else {
+        // Sequential
+        return nextOrderId % 1000;
+    }
+}
+
+function heatColor(ratio) {
+    // 0 = cool (blue), 1 = hot (red)
+    if (ratio < 0.25) return `rgba(59, 130, 246, ${0.3 + ratio * 2})`;
+    if (ratio < 0.5) return `rgba(16, 185, 129, ${0.3 + ratio})`;
+    if (ratio < 0.75) return `rgba(245, 158, 11, ${0.4 + ratio * 0.6})`;
+    return `rgba(239, 68, 68, ${0.5 + ratio * 0.5})`;
+}
+
+function renderShards() {
+    const container = document.getElementById('shards');
+    container.innerHTML = '';
+    const maxOps = Math.max(...shardOps, 1);
+
+    for (let i = 0; i < NUM_SHARDS; i++) {
+        const ratio = shardOps[i] / maxOps;
+        const box = document.createElement('div');
+        box.className = 'shard-box';
+        box.style.borderColor = SHARD_COLORS[i] + '80';
+        if (ratio > 0.8) box.style.borderColor = 'var(--red)';
+
+        let rangeLabel = '';
+        if (mode === 'range') {
+            const lo = i === 0 ? 0 : SPLIT_POINTS[i-1];
+            const hi = i < SPLIT_POINTS.length ? SPLIT_POINTS[i] : '...';
+            rangeLabel = `<div style="font-size:0.65rem;color:var(--muted)">[${lo}, ${hi})</div>`;
+        }
+
+        box.innerHTML = `
+            <div class="shard-label">Shard ${i}</div>
+            ${rangeLabel}
+            <div class="shard-count">${shardData[i]}</div>
+            <div class="shard-ops">${shardOps[i]} ops</div>
+            <div class="shard-bar">
+                <div class="shard-bar-fill" style="width:${ratio*100}%;background:${SHARD_COLORS[i]}"></div>
+            </div>
+        `;
+        container.appendChild(box);
+    }
+}
+
+function renderHeatmap() {
+    const container = document.getElementById('heatmap');
+    container.innerHTML = '';
+    const maxOps = Math.max(...shardOps, 1);
+
+    for (let i = 0; i < NUM_SHARDS; i++) {
+        const ratio = shardOps[i] / maxOps;
+        const cell = document.createElement('div');
+        cell.className = 'heat-cell';
+        cell.style.background = heatColor(ratio);
+        cell.style.color = ratio > 0.5 ? '#fff' : 'var(--fg)';
+        cell.textContent = `S${i}: ${shardOps[i]}`;
+        container.appendChild(cell);
+    }
+}
+
+function updateMetrics() {
+    document.getElementById('m-total').textContent = totalOrders;
+
+    const total = shardOps.reduce((a,b) => a+b, 0);
+    if (total === 0) {
+        document.getElementById('m-imbalance').textContent = '0.0x';
+        document.getElementById('m-hottest').textContent = '-';
+        return;
+    }
+    const mean = total / NUM_SHARDS;
+    const maxOps = Math.max(...shardOps);
+    const imbalance = (maxOps / mean).toFixed(1);
+    document.getElementById('m-imbalance').textContent = imbalance + 'x';
+
+    const hottest = shardOps.indexOf(maxOps);
+    document.getElementById('m-hottest').textContent = `Shard ${hottest}`;
+}
+
+function addLog(key, sid) {
+    const log = document.getElementById('log');
+    const entry = document.createElement('div');
+    entry.className = 'log-entry';
+    entry.style.borderLeftColor = SHARD_COLORS[sid];
+    entry.textContent = `PUT order_${key} → Shard ${sid}`;
+    log.prepend(entry);
+    if (log.children.length > 100) log.removeChild(log.lastChild);
+}
+
+function animateOrder(key, sid) {
+    const stream = document.getElementById('order-stream');
+    const dot = document.createElement('div');
+    dot.className = 'order-dot';
+    dot.style.background = SHARD_COLORS[sid];
+    dot.style.left = '0px';
+    dot.style.opacity = '1';
+    stream.appendChild(dot);
+
+    // Target x position based on shard
+    const targetX = (sid + 0.5) / NUM_SHARDS * 100;
+    requestAnimationFrame(() => {
+        dot.style.left = targetX + '%';
+    });
+
+    setTimeout(() => {
+        dot.style.opacity = '0';
+        setTimeout(() => dot.remove(), 300);
+    }, 700);
+}
+
+function insertOrder() {
+    const key = generateKey();
+    const sid = shardFor(key);
+    shardData[sid]++;
+    shardOps[sid]++;
+    totalOrders++;
+
+    animateOrder(key, sid);
+    if (totalOrders % 5 === 0 || totalOrders < 20) addLog(key, sid);
+
+    renderShards();
+    renderHeatmap();
+    updateMetrics();
+    updateExplanation();
+}
+
+function startStream() {
+    if (streamInterval) {
+        clearInterval(streamInterval);
+        streamInterval = null;
+        return;
+    }
+    streamInterval = setInterval(insertOrder, 80);
+}
+
+function sendBurst() {
+    for (let i = 0; i < 100; i++) {
+        const key = generateKey();
+        const sid = shardFor(key);
+        shardData[sid]++;
+        shardOps[sid]++;
+        totalOrders++;
+        if (i < 5 || i === 99) addLog(key, sid);
+    }
+    renderShards();
+    renderHeatmap();
+    updateMetrics();
+    updateExplanation();
+}
+
+function resetAll() {
+    if (streamInterval) { clearInterval(streamInterval); streamInterval = null; }
+    shardData = Array(NUM_SHARDS).fill(0);
+    shardOps = Array(NUM_SHARDS).fill(0);
+    totalOrders = 0;
+    nextOrderId = 0;
+    document.getElementById('log').innerHTML = '';
+    document.getElementById('order-stream').innerHTML = '';
+    renderShards();
+    renderHeatmap();
+    updateMetrics();
+    updateExplanation();
+}
+
+function setMode(m) {
+    mode = m;
+    document.getElementById('btn-range').className = m === 'range' ? 'active' : '';
+    document.getElementById('btn-hash').className = m === 'hash' ? 'active' : '';
+    resetAll();
+    updateExplanation();
+}
+
+function setDistribution(d) {
+    distribution = d;
+    resetAll();
+    updateExplanation();
+}
+
+function updateExplanation() {
+    const el = document.getElementById('explanation');
+    const total = shardOps.reduce((a,b) => a+b, 0);
+    if (total === 0) {
+        el.innerHTML = 'Click <strong>Stream Orders</strong> to see orders flow into shards. Toggle between <strong>Range</strong> and <strong>Hash</strong> partitioning to compare distribution. Try <strong>Zipf</strong> distribution with Range partitioning to see hot spots.';
+        return;
+    }
+
+    const mean = total / NUM_SHARDS;
+    const maxOps = Math.max(...shardOps);
+    const imbalance = (maxOps / mean).toFixed(1);
+
+    if (mode === 'range' && distribution === 'zipf') {
+        el.innerHTML = `<strong>Hot spot detected!</strong> Zipf distribution with range partitioning causes shard 0 to receive a disproportionate share of traffic (${imbalance}x imbalance). In production, this shard would become a bottleneck — higher latency, risk of OOM, and cascading failures. Hash partitioning would spread this load evenly.`;
+    } else if (mode === 'hash') {
+        el.innerHTML = `Hash partitioning distributes keys uniformly (${imbalance}x imbalance). Even with skewed input, each shard gets roughly equal load. The trade-off: range scans must touch <strong>all ${NUM_SHARDS} shards</strong> because adjacent keys are scattered.`;
+    } else if (mode === 'range' && distribution === 'uniform') {
+        el.innerHTML = `Range partitioning with uniform data gives balanced shards (${imbalance}x imbalance). Range scans are efficient — only touching shards whose ranges overlap the query. But real workloads are rarely uniform.`;
+    } else {
+        el.innerHTML = `Sequential inserts with range partitioning: new orders always go to the shard that owns the current range. This creates a "last shard" hot spot — a classic problem with auto-incrementing IDs as shard keys.`;
+    }
+}
+
+// Initial render
+renderShards();
+renderHeatmap();
+updateMetrics();
+</script>
+</body>
+</html>
