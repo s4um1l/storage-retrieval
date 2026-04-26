@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Ch03: B-Tree — OrderDB</title>
+    <style>
+        :root {
+            --bg: #0f1117;
+            --fg: #e2e8f0;
+            --accent: #f59e0b;
+            --accent2: #3b82f6;
+            --surface: #1e2028;
+            --border: #2d3748;
+            --green: #10b981;
+            --red: #ef4444;
+            --muted: #64748b;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+            background: var(--bg);
+            color: var(--fg);
+            padding: 24px;
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+        h1 { font-size: 1.5rem; margin-bottom: 4px; color: var(--accent); }
+        .subtitle { color: var(--muted); margin-bottom: 24px; font-size: 0.9rem; }
+
+        .panel {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 20px;
+        }
+        .panel h2 { font-size: 1.1rem; margin-bottom: 12px; color: var(--accent2); }
+
+        .controls {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 16px;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+        button {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            color: var(--fg);
+            padding: 6px 14px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-family: inherit;
+            font-size: 0.85rem;
+        }
+        button:hover { border-color: var(--accent); color: var(--accent); }
+        input[type="number"] {
+            background: var(--bg);
+            border: 1px solid var(--border);
+            color: var(--fg);
+            padding: 6px 10px;
+            border-radius: 4px;
+            font-family: inherit;
+            width: 60px;
+        }
+        label { font-size: 0.85rem; color: var(--muted); }
+
+        /* Tree SVG */
+        #tree-container {
+            width: 100%;
+            min-height: 300px;
+            overflow-x: auto;
+            overflow-y: visible;
+        }
+        svg { display: block; }
+        .node-rect {
+            fill: var(--surface);
+            stroke: var(--border);
+            stroke-width: 1.5;
+            rx: 4;
+            transition: all 0.3s;
+        }
+        .node-rect.highlight { stroke: var(--accent); stroke-width: 2.5; fill: #2a2000; }
+        .node-rect.found { stroke: var(--green); stroke-width: 2.5; fill: #002a10; }
+        .key-text {
+            fill: var(--fg);
+            font-family: inherit;
+            font-size: 11px;
+            text-anchor: middle;
+            dominant-baseline: central;
+        }
+        .key-text.highlight { fill: var(--accent); font-weight: bold; }
+        .key-text.found { fill: var(--green); font-weight: bold; }
+        .edge { stroke: var(--border); stroke-width: 1; fill: none; }
+        .edge.highlight { stroke: var(--accent); stroke-width: 2; }
+        .leaf-link { stroke: var(--green); stroke-width: 1; stroke-dasharray: 4,3; fill: none; opacity: 0.5; }
+        .level-label { fill: var(--muted); font-size: 10px; font-family: inherit; }
+
+        .metrics {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 10px;
+            margin-top: 16px;
+        }
+        .metric {
+            background: var(--bg);
+            padding: 10px;
+            border-radius: 6px;
+            text-align: center;
+        }
+        .metric-value { font-size: 1.2rem; font-weight: bold; color: var(--accent); }
+        .metric-label { font-size: 0.7rem; color: var(--muted); margin-top: 2px; }
+
+        .explanation {
+            background: var(--bg);
+            border-left: 3px solid var(--accent);
+            padding: 12px 16px;
+            margin-top: 16px;
+            font-size: 0.85rem;
+            line-height: 1.5;
+            color: var(--muted);
+            min-height: 50px;
+        }
+    </style>
+</head>
+<body>
+    <h1>Chapter 03: B-Tree</h1>
+    <p class="subtitle">Sorted, balanced, disk-resident index with range queries</p>
+
+    <div class="controls">
+        <label>Key:</label>
+        <input type="number" id="key-input" value="1" min="1">
+        <button onclick="insertKey()">Insert</button>
+        <button onclick="searchKey()">Search</button>
+        <button onclick="insertBatch()">Insert 10 Random</button>
+        <button onclick="resetTree()">Reset</button>
+        <label style="margin-left: 12px;">Max order:</label>
+        <input type="number" id="order-input" value="4" min="2" max="8" style="width: 50px;">
+        <button onclick="changeOrder()">Set Order</button>
+    </div>
+
+    <div class="panel">
+        <h2>B-Tree Visualization</h2>
+        <div id="tree-container">
+            <svg id="tree-svg" width="1160" height="300"></svg>
+        </div>
+        <div class="metrics">
+            <div class="metric">
+                <div class="metric-value" id="m-keys">0</div>
+                <div class="metric-label">Total Keys</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="m-height">1</div>
+                <div class="metric-label">Height</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="m-nodes">1</div>
+                <div class="metric-label">Nodes</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="m-reads">0</div>
+                <div class="metric-label">Page Reads</div>
+            </div>
+        </div>
+        <div class="explanation" id="explanation">
+            Insert keys to build the tree. Watch nodes split when they overflow.
+            Search to see the root-to-leaf path (each step = one page read from disk).
+            Set a small "order" (max keys per node) to trigger splits sooner.
+        </div>
+    </div>
+
+    <script>
+        let MAX_KEYS = 4;
+        let pageReads = 0;
+
+        class BNode {
+            constructor(leaf = true) {
+                this.keys = [];
+                this.children = [];
+                this.leaf = leaf;
+                this.id = BNode.nextId++;
+            }
+        }
+        BNode.nextId = 0;
+
+        let root = new BNode(true);
+
+        function search(node, key, path = []) {
+            path.push(node);
+            pageReads++;
+            if (node.leaf) {
+                const idx = node.keys.indexOf(key);
+                return { found: idx >= 0, path, node };
+            }
+            let i = 0;
+            while (i < node.keys.length && key > node.keys[i]) i++;
+            if (i < node.keys.length && key === node.keys[i]) {
+                return { found: true, path, node };
+            }
+            return search(node.children[i], key, path);
+        }
+
+        function insertKey() {
+            const key = parseInt(document.getElementById('key-input').value);
+            if (isNaN(key)) return;
+            insert(key);
+            document.getElementById('key-input').value = key + 1;
+            render();
+        }
+
+        function insert(key) {
+            if (root.keys.length === MAX_KEYS) {
+                const newRoot = new BNode(false);
+                newRoot.children.push(root);
+                splitChild(newRoot, 0);
+                root = newRoot;
+            }
+            insertNonfull(root, key);
+        }
+
+        function insertNonfull(node, key) {
+            if (node.leaf) {
+                let i = node.keys.length - 1;
+                while (i >= 0 && node.keys[i] > key) i--;
+                if (i >= 0 && node.keys[i] === key) return; // duplicate
+                node.keys.splice(i + 1, 0, key);
+            } else {
+                let i = node.keys.length - 1;
+                while (i >= 0 && node.keys[i] > key) i--;
+                i++;
+                if (node.children[i].keys.length === MAX_KEYS) {
+                    splitChild(node, i);
+                    if (key > node.keys[i]) i++;
+                }
+                insertNonfull(node.children[i], key);
+            }
+        }
+
+        function splitChild(parent, idx) {
+            const child = parent.children[idx];
+            const mid = Math.floor(MAX_KEYS / 2);
+            const newNode = new BNode(child.leaf);
+
+            const promoteKey = child.keys[mid];
+            newNode.keys = child.keys.splice(mid + 1);
+            child.keys.splice(mid); // remove promoted key
+
+            if (!child.leaf) {
+                newNode.children = child.children.splice(mid + 1);
+            }
+
+            parent.keys.splice(idx, 0, promoteKey);
+            parent.children.splice(idx + 1, 0, newNode);
+        }
+
+        function searchKey() {
+            const key = parseInt(document.getElementById('key-input').value);
+            pageReads = 0;
+            const result = search(root, key);
+            render(result.path, result.found ? key : null);
+
+            const expl = document.getElementById('explanation');
+            if (result.found) {
+                expl.textContent = `Found key ${key}! Traversed ${result.path.length} nodes (= ${result.path.length} page reads from disk).`;
+            } else {
+                expl.textContent = `Key ${key} not found. Traversed ${result.path.length} nodes. In a real B-tree, this is ${result.path.length} page reads wasted.`;
+            }
+            document.getElementById('m-reads').textContent = pageReads;
+        }
+
+        function insertBatch() {
+            const used = new Set();
+            collectKeys(root, used);
+            let count = 0;
+            while (count < 10) {
+                const k = Math.floor(Math.random() * 200) + 1;
+                if (!used.has(k)) {
+                    insert(k);
+                    used.add(k);
+                    count++;
+                }
+            }
+            render();
+            document.getElementById('explanation').textContent =
+                `Inserted 10 random keys. Tree now has ${used.size} keys.`;
+        }
+
+        function collectKeys(node, set) {
+            node.keys.forEach(k => set.add(k));
+            node.children.forEach(c => collectKeys(c, set));
+        }
+
+        function resetTree() {
+            BNode.nextId = 0;
+            root = new BNode(true);
+            pageReads = 0;
+            render();
+            document.getElementById('explanation').textContent = 'Tree reset. Insert keys to see splits and tree growth.';
+        }
+
+        function changeOrder() {
+            MAX_KEYS = parseInt(document.getElementById('order-input').value);
+            resetTree();
+        }
+
+        function countAll(node) {
+            let c = node.keys.length;
+            for (const ch of node.children) c += countAll(ch);
+            return c;
+        }
+
+        function getHeight(node) {
+            if (node.leaf) return 1;
+            return 1 + getHeight(node.children[0]);
+        }
+
+        function countNodes(node) {
+            let c = 1;
+            for (const ch of node.children) c += countNodes(ch);
+            return c;
+        }
+
+        // ── Rendering ──
+        function render(highlightPath = [], foundKey = null) {
+            const svg = document.getElementById('tree-svg');
+            svg.innerHTML = '';
+
+            document.getElementById('m-keys').textContent = countAll(root);
+            document.getElementById('m-height').textContent = getHeight(root);
+            document.getElementById('m-nodes').textContent = countNodes(root);
+
+            // Layout: BFS to assign positions
+            const levels = [];
+            const positions = new Map();
+            const bfs = [{ node: root, depth: 0 }];
+
+            while (bfs.length) {
+                const { node, depth } = bfs.shift();
+                if (!levels[depth]) levels[depth] = [];
+                levels[depth].push(node);
+                for (const ch of node.children) {
+                    bfs.push({ node: ch, depth: depth + 1 });
+                }
+            }
+
+            const svgWidth = Math.max(1160, levels.reduce((max, lvl) => Math.max(max, lvl.length * 120), 0));
+            const svgHeight = levels.length * 80 + 40;
+            svg.setAttribute('width', svgWidth);
+            svg.setAttribute('height', svgHeight);
+
+            // Position nodes
+            for (let d = 0; d < levels.length; d++) {
+                const lvl = levels[d];
+                const spacing = svgWidth / (lvl.length + 1);
+                for (let i = 0; i < lvl.length; i++) {
+                    positions.set(lvl[i].id, {
+                        x: spacing * (i + 1),
+                        y: d * 80 + 30,
+                    });
+                }
+            }
+
+            const pathSet = new Set(highlightPath.map(n => n.id));
+
+            // Draw edges first
+            function drawEdges(node) {
+                const pos = positions.get(node.id);
+                for (const ch of node.children) {
+                    const cpos = positions.get(ch.id);
+                    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+                    line.setAttribute('x1', pos.x);
+                    line.setAttribute('y1', pos.y + 15);
+                    line.setAttribute('x2', cpos.x);
+                    line.setAttribute('y2', cpos.y - 15);
+                    line.setAttribute('class', 'edge' + (pathSet.has(node.id) && pathSet.has(ch.id) ? ' highlight' : ''));
+                    svg.appendChild(line);
+                    drawEdges(ch);
+                }
+            }
+            drawEdges(root);
+
+            // Draw nodes
+            function drawNode(node) {
+                const pos = positions.get(node.id);
+                const w = Math.max(50, node.keys.length * 28 + 12);
+                const h = 28;
+                const isOnPath = pathSet.has(node.id);
+                const hasFoundKey = foundKey !== null && node.keys.includes(foundKey);
+
+                const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+                rect.setAttribute('x', pos.x - w / 2);
+                rect.setAttribute('y', pos.y - h / 2);
+                rect.setAttribute('width', w);
+                rect.setAttribute('height', h);
+                rect.setAttribute('class', 'node-rect' + (hasFoundKey ? ' found' : isOnPath ? ' highlight' : ''));
+                svg.appendChild(rect);
+
+                // Keys
+                const startX = pos.x - (node.keys.length - 1) * 14;
+                for (let i = 0; i < node.keys.length; i++) {
+                    const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+                    text.setAttribute('x', startX + i * 28);
+                    text.setAttribute('y', pos.y);
+                    text.setAttribute('class', 'key-text' +
+                        (foundKey === node.keys[i] ? ' found' : isOnPath ? ' highlight' : ''));
+                    text.textContent = node.keys[i];
+                    svg.appendChild(text);
+                }
+
+                for (const ch of node.children) drawNode(ch);
+            }
+            drawNode(root);
+
+            // Level labels
+            for (let d = 0; d < levels.length; d++) {
+                const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+                text.setAttribute('x', 10);
+                text.setAttribute('y', d * 80 + 35);
+                text.setAttribute('class', 'level-label');
+                text.textContent = d === 0 ? 'root' : d === levels.length - 1 ? 'leaf' : `L${d}`;
+                svg.appendChild(text);
+            }
+        }
+
+        render();
+    </script>
+</body>
+</html>
