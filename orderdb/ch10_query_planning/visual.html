@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Chapter 10: Query Plan Visualizer</title>
+<style>
+  :root {
+    --bg: #1a1b26;
+    --bg-surface: #24283b;
+    --bg-highlight: #2f3349;
+    --border: #3b4261;
+    --text: #c0caf5;
+    --text-dim: #565f89;
+    --accent: #7aa2f7;
+    --green: #9ece6a;
+    --orange: #ff9e64;
+    --red: #f7768e;
+    --yellow: #e0af68;
+    --purple: #bb9af7;
+    --cyan: #7dcfff;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    padding: 24px;
+  }
+
+  h1 {
+    font-size: 1.4em;
+    color: var(--accent);
+    margin-bottom: 4px;
+  }
+
+  .subtitle {
+    color: var(--text-dim);
+    font-size: 0.85em;
+    margin-bottom: 24px;
+  }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 340px 1fr;
+    gap: 24px;
+    max-width: 1200px;
+    margin: 0 auto;
+  }
+
+  .panel {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 20px;
+  }
+
+  .panel h2 {
+    font-size: 0.95em;
+    color: var(--accent);
+    margin-bottom: 16px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+  }
+
+  label {
+    display: block;
+    color: var(--text-dim);
+    font-size: 0.8em;
+    margin-bottom: 4px;
+    margin-top: 12px;
+  }
+
+  label:first-of-type { margin-top: 0; }
+
+  select, input[type="number"] {
+    width: 100%;
+    background: var(--bg-highlight);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 8px 10px;
+    font-family: inherit;
+    font-size: 0.85em;
+  }
+
+  select:focus, input:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+
+  .query-display {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 12px;
+    margin-top: 16px;
+    font-size: 0.82em;
+    line-height: 1.5;
+    color: var(--cyan);
+    white-space: pre-wrap;
+  }
+
+  .stats-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 16px;
+  }
+
+  .stat-box {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 10px;
+    text-align: center;
+  }
+
+  .stat-box .value {
+    font-size: 1.2em;
+    font-weight: bold;
+    color: var(--green);
+  }
+
+  .stat-box .label {
+    font-size: 0.7em;
+    color: var(--text-dim);
+    margin-top: 2px;
+  }
+
+  .stat-box.winner .value { color: var(--green); }
+  .stat-box.loser .value { color: var(--red); }
+
+  /* Plan tree */
+  .plan-tree {
+    min-height: 300px;
+  }
+
+  .plan-node {
+    background: var(--bg);
+    border: 2px solid var(--border);
+    border-radius: 6px;
+    padding: 14px 18px;
+    margin: 8px 0;
+    position: relative;
+  }
+
+  .plan-node.best {
+    border-color: var(--green);
+    box-shadow: 0 0 12px rgba(158, 206, 106, 0.15);
+  }
+
+  .plan-node.alt {
+    border-color: var(--border);
+    opacity: 0.6;
+  }
+
+  .plan-node .node-type {
+    font-weight: bold;
+    font-size: 0.95em;
+    margin-bottom: 6px;
+  }
+
+  .plan-node .node-type.scan { color: var(--accent); }
+  .plan-node .node-type.index { color: var(--green); }
+  .plan-node .node-type.join-nl { color: var(--red); }
+  .plan-node .node-type.join-hash { color: var(--green); }
+  .plan-node .node-type.join-sm { color: var(--yellow); }
+
+  .plan-node .detail {
+    font-size: 0.78em;
+    color: var(--text-dim);
+    line-height: 1.4;
+  }
+
+  .plan-node .cost-badge {
+    position: absolute;
+    top: 10px;
+    right: 14px;
+    font-size: 0.78em;
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-weight: bold;
+  }
+
+  .cost-badge.low { background: rgba(158,206,106,0.2); color: var(--green); }
+  .cost-badge.mid { background: rgba(224,175,104,0.2); color: var(--yellow); }
+  .cost-badge.high { background: rgba(247,118,142,0.2); color: var(--red); }
+
+  .arrow {
+    text-align: center;
+    color: var(--text-dim);
+    font-size: 1.2em;
+    margin: 2px 0;
+  }
+
+  .comparison-section {
+    margin-top: 20px;
+  }
+
+  .comparison-section h3 {
+    font-size: 0.85em;
+    color: var(--purple);
+    margin-bottom: 10px;
+  }
+
+  .bar-chart {
+    margin: 6px 0;
+  }
+
+  .bar-row {
+    display: flex;
+    align-items: center;
+    margin: 4px 0;
+    font-size: 0.78em;
+  }
+
+  .bar-label {
+    width: 100px;
+    text-align: right;
+    padding-right: 10px;
+    color: var(--text-dim);
+  }
+
+  .bar-container {
+    flex: 1;
+    height: 22px;
+    background: var(--bg);
+    border-radius: 3px;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .bar-fill {
+    height: 100%;
+    border-radius: 3px;
+    transition: width 0.4s ease;
+    display: flex;
+    align-items: center;
+    padding-left: 8px;
+    font-size: 0.85em;
+    font-weight: bold;
+    min-width: 60px;
+  }
+
+  .bar-fill.best { background: rgba(158,206,106,0.3); color: var(--green); }
+  .bar-fill.alt { background: rgba(86,95,137,0.3); color: var(--text-dim); }
+  .bar-fill.worst { background: rgba(247,118,142,0.2); color: var(--red); }
+
+  .toggle-group {
+    display: flex;
+    gap: 6px;
+    margin-top: 16px;
+  }
+
+  .toggle-btn {
+    flex: 1;
+    background: var(--bg);
+    color: var(--text-dim);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 8px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 0.78em;
+    transition: all 0.2s;
+  }
+
+  .toggle-btn:hover {
+    border-color: var(--accent);
+    color: var(--text);
+  }
+
+  .toggle-btn.active {
+    background: rgba(122,162,247,0.15);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+</style>
+</head>
+<body>
+
+<h1>Query Plan Visualizer</h1>
+<p class="subtitle">Chapter 10: Query Planning & Optimization</p>
+
+<div class="layout">
+  <!-- Left panel: controls -->
+  <div class="panel">
+    <h2>Query Builder</h2>
+
+    <label>Query Type</label>
+    <select id="queryType" onchange="updateUI()">
+      <option value="select">SELECT (single table)</option>
+      <option value="join">JOIN (two tables)</option>
+    </select>
+
+    <label>Table: users</label>
+    <input type="number" id="usersRows" value="100000" min="100" max="10000000" onchange="updateUI()">
+
+    <div id="joinControls" style="display:none;">
+      <label>Table: orders</label>
+      <input type="number" id="ordersRows" value="500000" min="100" max="10000000" onchange="updateUI()">
+    </div>
+
+    <div id="selectControls">
+      <label>WHERE clause</label>
+      <select id="predicate" onchange="updateUI()">
+        <option value="id_eq">id = 42 (unique lookup)</option>
+        <option value="age_lt10">age &lt; 10 (10% range)</option>
+        <option value="age_lt50">age &lt; 50 (50% range)</option>
+        <option value="status_eq">status = 1 (33% match)</option>
+        <option value="age_between">age BETWEEN 25 AND 35 (10%)</option>
+        <option value="none">No predicate (full scan)</option>
+      </select>
+
+      <label>Index available?</label>
+      <select id="hasIndex" onchange="updateUI()">
+        <option value="yes">Yes</option>
+        <option value="no">No</option>
+      </select>
+    </div>
+
+    <div id="joinMethodControls" style="display:none;">
+      <label>Show comparison of</label>
+      <div class="toggle-group">
+        <button class="toggle-btn active" id="btnAll" onclick="setJoinView('all')">All</button>
+        <button class="toggle-btn" id="btnNL" onclick="setJoinView('nl')">NL</button>
+        <button class="toggle-btn" id="btnHash" onclick="setJoinView('hash')">Hash</button>
+        <button class="toggle-btn" id="btnSM" onclick="setJoinView('sm')">SM</button>
+      </div>
+    </div>
+
+    <div class="query-display" id="queryDisplay">
+      SELECT * FROM users WHERE id = 42
+    </div>
+
+    <div class="stats-grid" id="statsGrid"></div>
+  </div>
+
+  <!-- Right panel: plan visualization -->
+  <div class="panel">
+    <h2>Execution Plan</h2>
+    <div class="plan-tree" id="planTree"></div>
+
+    <div class="comparison-section" id="comparison"></div>
+  </div>
+</div>
+
+<script>
+const ROWS_PER_PAGE = 100;
+
+function numPages(rows) {
+  return Math.max(1, Math.ceil(rows / ROWS_PER_PAGE));
+}
+
+function treeDepth(rows) {
+  return rows > 0 ? Math.max(1, Math.log2(rows)) : 1;
+}
+
+function getSelectivity(pred) {
+  switch(pred) {
+    case 'id_eq': return 1 / 100000;
+    case 'age_lt10': return 0.1;
+    case 'age_lt50': return 0.5;
+    case 'status_eq': return 1/3;
+    case 'age_between': return 0.1;
+    case 'none': return 1.0;
+    default: return 0.5;
+  }
+}
+
+function getPredSQL(pred) {
+  switch(pred) {
+    case 'id_eq': return 'WHERE id = 42';
+    case 'age_lt10': return 'WHERE age < 10';
+    case 'age_lt50': return 'WHERE age < 50';
+    case 'status_eq': return 'WHERE status = 1';
+    case 'age_between': return 'WHERE age BETWEEN 25 AND 35';
+    case 'none': return '(no WHERE clause)';
+    default: return '';
+  }
+}
+
+function getPredCol(pred) {
+  switch(pred) {
+    case 'id_eq': return 'id';
+    case 'age_lt10': return 'age';
+    case 'age_lt50': return 'age';
+    case 'status_eq': return 'status';
+    case 'age_between': return 'age';
+    case 'none': return null;
+    default: return null;
+  }
+}
+
+function costClass(cost, maxCost) {
+  const ratio = cost / maxCost;
+  if (ratio < 0.3) return 'low';
+  if (ratio < 0.7) return 'mid';
+  return 'high';
+}
+
+function fmt(n) {
+  if (n >= 1e6) return (n/1e6).toFixed(1) + 'M';
+  if (n >= 1e3) return (n/1e3).toFixed(1) + 'K';
+  return n.toFixed(1);
+}
+
+let joinView = 'all';
+
+function setJoinView(view) {
+  joinView = view;
+  document.querySelectorAll('.toggle-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById('btn' + (view === 'all' ? 'All' : view === 'nl' ? 'NL' : view === 'hash' ? 'Hash' : 'SM')).classList.add('active');
+  updateUI();
+}
+
+function updateUI() {
+  const queryType = document.getElementById('queryType').value;
+  const usersRows = parseInt(document.getElementById('usersRows').value) || 100000;
+  const ordersRows = parseInt(document.getElementById('ordersRows').value) || 500000;
+  const pred = document.getElementById('predicate').value;
+  const hasIndex = document.getElementById('hasIndex').value === 'yes';
+
+  document.getElementById('joinControls').style.display = queryType === 'join' ? 'block' : 'none';
+  document.getElementById('selectControls').style.display = queryType === 'select' ? 'block' : 'none';
+  document.getElementById('joinMethodControls').style.display = queryType === 'join' ? 'block' : 'none';
+
+  if (queryType === 'select') {
+    renderSelectPlan(usersRows, pred, hasIndex);
+  } else {
+    renderJoinPlan(usersRows, ordersRows);
+  }
+}
+
+function renderSelectPlan(rows, pred, hasIndex) {
+  const sel = getSelectivity(pred);
+  const pages = numPages(rows);
+  const fullCost = pages;
+  const idxCost = treeDepth(rows) + sel * pages;
+  const predCol = getPredCol(pred);
+  const useIndex = hasIndex && predCol && idxCost < fullCost;
+
+  // Query display
+  const predSQL = getPredSQL(pred);
+  document.getElementById('queryDisplay').textContent =
+    `SELECT * FROM users\n${predSQL}`;
+
+  // Stats
+  const statsHTML = `
+    <div class="stat-box ${useIndex ? '' : 'winner'}">
+      <div class="value">${fmt(fullCost)}</div>
+      <div class="label">Full Scan Cost</div>
+    </div>
+    <div class="stat-box ${(hasIndex && predCol) ? (useIndex ? 'winner' : 'loser') : ''}">
+      <div class="value">${hasIndex && predCol ? fmt(idxCost) : 'N/A'}</div>
+      <div class="label">Index Scan Cost</div>
+    </div>
+    <div class="stat-box">
+      <div class="value">${(sel * 100).toFixed(sel < 0.01 ? 4 : 1)}%</div>
+      <div class="label">Selectivity</div>
+    </div>
+    <div class="stat-box">
+      <div class="value">${fmt(rows)}</div>
+      <div class="label">Table Rows</div>
+    </div>
+  `;
+  document.getElementById('statsGrid').innerHTML = statsHTML;
+
+  // Plan tree
+  const maxCost = Math.max(fullCost, idxCost);
+  let planHTML = '';
+
+  if (useIndex) {
+    planHTML = `
+      <div class="plan-node best">
+        <div class="node-type index">IndexScan</div>
+        <span class="cost-badge low">${fmt(idxCost)} pages</span>
+        <div class="detail">
+          table: users<br>
+          index: ${predCol}<br>
+          predicate: ${getPredSQL(pred).replace('WHERE ', '')}<br>
+          selectivity: ${(sel*100).toFixed(4)}%<br>
+          est. rows: ${fmt(sel * rows)}
+        </div>
+      </div>
+    `;
+  } else {
+    planHTML = `
+      <div class="plan-node best">
+        <div class="node-type scan">FullScan</div>
+        <span class="cost-badge ${costClass(fullCost, maxCost)}">${fmt(fullCost)} pages</span>
+        <div class="detail">
+          table: users<br>
+          pages: ${pages}<br>
+          reason: ${!hasIndex || !predCol ? 'no index available' : 'index scan too expensive (sel=' + (sel*100).toFixed(1) + '%)'}
+        </div>
+      </div>
+    `;
+  }
+
+  // Show comparison bars
+  const compHTML = `
+    <h3>Cost Comparison</h3>
+    <div class="bar-chart">
+      <div class="bar-row">
+        <span class="bar-label">Full Scan</span>
+        <div class="bar-container">
+          <div class="bar-fill ${!useIndex ? 'best' : 'alt'}"
+               style="width: ${(fullCost / maxCost * 100).toFixed(1)}%">
+            ${fmt(fullCost)}
+          </div>
+        </div>
+      </div>
+      ${hasIndex && predCol ? `
+      <div class="bar-row">
+        <span class="bar-label">Index Scan</span>
+        <div class="bar-container">
+          <div class="bar-fill ${useIndex ? 'best' : (idxCost > fullCost ? 'worst' : 'alt')}"
+               style="width: ${(idxCost / maxCost * 100).toFixed(1)}%">
+            ${fmt(idxCost)}
+          </div>
+        </div>
+      </div>` : ''}
+    </div>
+  `;
+
+  document.getElementById('planTree').innerHTML = planHTML;
+  document.getElementById('comparison').innerHTML = compHTML;
+}
+
+function renderJoinPlan(leftRows, rightRows) {
+  const leftPages = numPages(leftRows);
+  const rightPages = numPages(rightRows);
+
+  const nlCost = leftPages + leftRows * rightPages;
+  const hashCost = (leftPages + rightPages) * 1.5;
+  const leftSort = leftPages * Math.max(1, Math.log2(Math.max(1, leftPages)));
+  const rightSort = rightPages * Math.max(1, Math.log2(Math.max(1, rightPages)));
+  const smCost = leftSort + rightSort + leftPages + rightPages;
+
+  const costs = {nl: nlCost, hash: hashCost, sm: smCost};
+  const best = Object.keys(costs).reduce((a, b) => costs[a] < costs[b] ? a : b);
+  const maxCost = Math.max(nlCost, hashCost, smCost);
+
+  document.getElementById('queryDisplay').textContent =
+    `SELECT *\nFROM users u\nJOIN orders o\n  ON u.id = o.user_id`;
+
+  // Stats
+  document.getElementById('statsGrid').innerHTML = `
+    <div class="stat-box">
+      <div class="value">${fmt(leftRows)}</div>
+      <div class="label">users rows</div>
+    </div>
+    <div class="stat-box">
+      <div class="value">${fmt(rightRows)}</div>
+      <div class="label">orders rows</div>
+    </div>
+    <div class="stat-box">
+      <div class="value">${fmt(leftPages)}</div>
+      <div class="label">users pages</div>
+    </div>
+    <div class="stat-box">
+      <div class="value">${fmt(rightPages)}</div>
+      <div class="label">orders pages</div>
+    </div>
+  `;
+
+  // Plan nodes
+  const methods = [];
+  if (joinView === 'all' || joinView === 'nl') methods.push({key:'nl', name:'NestedLoopJoin', cost:nlCost, cls:'join-nl', desc:`left_pages + left_rows * right_pages\n= ${fmt(leftPages)} + ${fmt(leftRows)} * ${fmt(rightPages)}`});
+  if (joinView === 'all' || joinView === 'hash') methods.push({key:'hash', name:'HashJoin', cost:hashCost, cls:'join-hash', desc:`(left_pages + right_pages) * 1.5\n= (${fmt(leftPages)} + ${fmt(rightPages)}) * 1.5`});
+  if (joinView === 'all' || joinView === 'sm') methods.push({key:'sm', name:'SortMergeJoin', cost:smCost, cls:'join-sm', desc:`sort_left + sort_right + left + right\n= ${fmt(leftSort)} + ${fmt(rightSort)} + ${fmt(leftPages)} + ${fmt(rightPages)}`});
+
+  let planHTML = '';
+  for (const m of methods) {
+    const isBest = m.key === best;
+    planHTML += `
+      <div class="plan-node ${isBest ? 'best' : 'alt'}">
+        <div class="node-type ${m.cls}">${m.name} ${isBest ? '  (chosen)' : ''}</div>
+        <span class="cost-badge ${costClass(m.cost, maxCost)}">${fmt(m.cost)} pages</span>
+        <div class="detail">
+          on: users.id = orders.user_id<br>
+          formula: ${m.desc}
+        </div>
+      </div>
+      <div class="arrow">${m === methods[methods.length-1] ? '' : ''}</div>
+    `;
+    // Show child scans for best
+    if (isBest || methods.length === 1) {
+      planHTML += `
+        <div style="display:flex;gap:12px;margin: 8px 0 16px 20px;">
+          <div class="plan-node" style="flex:1;margin:0;">
+            <div class="node-type scan">FullScan</div>
+            <span class="cost-badge low">${fmt(leftPages)} pg</span>
+            <div class="detail">table: users<br>rows: ${fmt(leftRows)}</div>
+          </div>
+          <div class="plan-node" style="flex:1;margin:0;">
+            <div class="node-type scan">FullScan</div>
+            <span class="cost-badge low">${fmt(rightPages)} pg</span>
+            <div class="detail">table: orders<br>rows: ${fmt(rightRows)}</div>
+          </div>
+        </div>
+      `;
+    }
+  }
+
+  document.getElementById('planTree').innerHTML = planHTML;
+
+  // Comparison bars
+  const allMethods = [
+    {name: 'Nested Loop', cost: nlCost, key: 'nl'},
+    {name: 'Hash Join', cost: hashCost, key: 'hash'},
+    {name: 'Sort-Merge', cost: smCost, key: 'sm'},
+  ];
+
+  let compHTML = '<h3>Cost Comparison</h3><div class="bar-chart">';
+  for (const m of allMethods) {
+    const pct = Math.min(100, (m.cost / maxCost * 100));
+    const cls = m.key === best ? 'best' : (m.cost === maxCost ? 'worst' : 'alt');
+    compHTML += `
+      <div class="bar-row">
+        <span class="bar-label">${m.name}</span>
+        <div class="bar-container">
+          <div class="bar-fill ${cls}" style="width: ${Math.max(5, pct).toFixed(1)}%">
+            ${fmt(m.cost)}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  compHTML += '</div>';
+  document.getElementById('comparison').innerHTML = compHTML;
+}
+
+// Initialize
+updateUI();
+</script>
+</body>
+</html>
