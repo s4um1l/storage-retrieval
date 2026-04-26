@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Ch02: Hash Indexing — OrderDB</title>
+    <style>
+        :root {
+            --bg: #0f1117;
+            --fg: #e2e8f0;
+            --accent: #f59e0b;
+            --accent2: #3b82f6;
+            --surface: #1e2028;
+            --border: #2d3748;
+            --green: #10b981;
+            --red: #ef4444;
+            --muted: #64748b;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+            background: var(--bg);
+            color: var(--fg);
+            padding: 24px;
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+        h1 { font-size: 1.5rem; margin-bottom: 4px; color: var(--accent); }
+        .subtitle { color: var(--muted); margin-bottom: 24px; font-size: 0.9rem; }
+
+        .layout { display: grid; grid-template-columns: 300px 1fr; gap: 24px; }
+
+        .panel {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 20px;
+        }
+        .panel h2 { font-size: 1rem; margin-bottom: 12px; color: var(--accent2); }
+
+        /* Hash table visualization */
+        .bucket {
+            display: flex;
+            align-items: center;
+            padding: 4px 8px;
+            margin-bottom: 2px;
+            border-radius: 4px;
+            font-size: 0.8rem;
+            background: var(--bg);
+            transition: all 0.3s;
+        }
+        .bucket.active { background: var(--accent); color: var(--bg); }
+        .bucket.highlight { background: var(--accent2); color: var(--fg); }
+        .bucket-idx { width: 24px; color: var(--muted); }
+        .bucket-key { width: 60px; }
+        .bucket-arrow { width: 24px; text-align: center; color: var(--muted); }
+        .bucket-offset { color: var(--green); font-size: 0.75rem; }
+
+        /* File strip */
+        .file-area { margin-top: 16px; }
+        .file-records {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 2px;
+        }
+        .frecord {
+            width: 40px;
+            height: 32px;
+            background: var(--border);
+            border-radius: 3px;
+            font-size: 0.65rem;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--muted);
+            transition: all 0.3s;
+        }
+        .frecord.highlight { background: var(--green); color: var(--bg); font-weight: bold; }
+        .frecord.new { background: var(--accent); color: var(--bg); }
+
+        /* Connection line */
+        .connection-svg {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        .controls {
+            display: flex;
+            gap: 8px;
+            margin: 16px 0;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+        button {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            color: var(--fg);
+            padding: 6px 14px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-family: inherit;
+            font-size: 0.85rem;
+        }
+        button:hover { border-color: var(--accent); color: var(--accent); }
+        input[type="number"] {
+            background: var(--bg);
+            border: 1px solid var(--border);
+            color: var(--fg);
+            padding: 6px 10px;
+            border-radius: 4px;
+            font-family: inherit;
+            width: 80px;
+        }
+        label { font-size: 0.85rem; color: var(--muted); }
+
+        .metrics {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 10px;
+            margin-top: 16px;
+        }
+        .metric {
+            background: var(--bg);
+            padding: 10px;
+            border-radius: 6px;
+            text-align: center;
+        }
+        .metric-value { font-size: 1.2rem; font-weight: bold; color: var(--accent); }
+        .metric-label { font-size: 0.7rem; color: var(--muted); margin-top: 2px; }
+
+        .explanation {
+            background: var(--bg);
+            border-left: 3px solid var(--accent);
+            padding: 12px 16px;
+            margin-top: 16px;
+            font-size: 0.85rem;
+            line-height: 1.5;
+            color: var(--muted);
+            min-height: 50px;
+        }
+
+        .hash-steps {
+            background: var(--bg);
+            padding: 12px;
+            border-radius: 6px;
+            margin: 12px 0;
+            font-size: 0.8rem;
+        }
+        .hash-step { padding: 2px 0; }
+        .hash-step .val { color: var(--accent); font-weight: bold; }
+
+        @media (max-width: 700px) { .layout { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+    <h1>Chapter 02: Hash Indexing</h1>
+    <p class="subtitle">In-memory hash map → file offset → one disk read</p>
+
+    <div class="controls">
+        <label>Order ID:</label>
+        <input type="number" id="order-id" value="1" min="1">
+        <button onclick="insertOrder()">Insert</button>
+        <button onclick="lookupOrder()">Lookup</button>
+        <button onclick="insertBatch()">Insert 20 Orders</button>
+        <button onclick="resetAll()">Reset</button>
+    </div>
+
+    <div class="layout">
+        <div class="panel">
+            <h2>Hash Table (RAM)</h2>
+            <div id="hash-table"></div>
+            <div class="hash-steps" id="hash-steps" style="display: none;"></div>
+        </div>
+        <div class="panel">
+            <h2>Data File (Disk)</h2>
+            <div class="file-records" id="file-records"></div>
+
+            <div class="metrics">
+                <div class="metric">
+                    <div class="metric-value" id="num-records">0</div>
+                    <div class="metric-label">Records on Disk</div>
+                </div>
+                <div class="metric">
+                    <div class="metric-value" id="index-entries">0</div>
+                    <div class="metric-label">Index Entries (RAM)</div>
+                </div>
+                <div class="metric">
+                    <div class="metric-value" id="disk-reads">0</div>
+                    <div class="metric-label">Disk Reads</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="explanation" id="explanation">
+        Insert orders to build the hash table. Then lookup by ID — watch how the
+        hash function maps directly to a file offset, skipping the scan entirely.
+    </div>
+
+    <script>
+        const NUM_BUCKETS = 16;
+        const hashTable = {};       // order_id → { offset, bucketIdx }
+        const fileRecords = [];     // { id, offset }
+        let diskReads = 0;
+        let nextOffset = 0;
+
+        const hashTableEl = document.getElementById('hash-table');
+        const fileRecordsEl = document.getElementById('file-records');
+        const hashStepsEl = document.getElementById('hash-steps');
+        const explanationEl = document.getElementById('explanation');
+
+        // Build empty hash table
+        function buildHashTable() {
+            hashTableEl.innerHTML = '';
+            for (let i = 0; i < NUM_BUCKETS; i++) {
+                const bucket = document.createElement('div');
+                bucket.className = 'bucket';
+                bucket.id = `bucket-${i}`;
+                bucket.innerHTML = `
+                    <span class="bucket-idx">${i}</span>
+                    <span class="bucket-key" id="bkey-${i}">—</span>
+                    <span class="bucket-arrow">→</span>
+                    <span class="bucket-offset" id="boff-${i}">—</span>
+                `;
+                hashTableEl.appendChild(bucket);
+            }
+        }
+
+        function simpleHash(id) {
+            // Simple hash for visualization
+            return ((id * 2654435761) >>> 0) % NUM_BUCKETS;
+        }
+
+        function updateMetrics() {
+            document.getElementById('num-records').textContent = fileRecords.length;
+            document.getElementById('index-entries').textContent = Object.keys(hashTable).length;
+            document.getElementById('disk-reads').textContent = diskReads;
+        }
+
+        function clearHighlights() {
+            document.querySelectorAll('.bucket').forEach(b => {
+                b.classList.remove('active', 'highlight');
+            });
+            document.querySelectorAll('.frecord').forEach(r => {
+                r.classList.remove('highlight', 'new');
+            });
+            hashStepsEl.style.display = 'none';
+        }
+
+        function insertOrder() {
+            clearHighlights();
+            const id = parseInt(document.getElementById('order-id').value);
+            const bucketIdx = simpleHash(id);
+            const offset = nextOffset;
+
+            // Add to file
+            const recEl = document.createElement('div');
+            recEl.className = 'frecord new';
+            recEl.textContent = `#${id}`;
+            recEl.id = `rec-${fileRecords.length}`;
+            fileRecordsEl.appendChild(recEl);
+            fileRecords.push({ id, offset, el: recEl });
+
+            // Add to hash table
+            hashTable[id] = { offset, bucketIdx, fileIdx: fileRecords.length - 1 };
+
+            // Update bucket display
+            const bkey = document.getElementById(`bkey-${bucketIdx}`);
+            const boff = document.getElementById(`boff-${bucketIdx}`);
+            bkey.textContent = `#${id}`;
+            boff.textContent = `@${offset}`;
+            document.getElementById(`bucket-${bucketIdx}`).classList.add('active');
+
+            // Show hash steps
+            hashStepsEl.style.display = 'block';
+            hashStepsEl.innerHTML = `
+                <div class="hash-step">1. hash(<span class="val">${id}</span>) = <span class="val">${bucketIdx}</span></div>
+                <div class="hash-step">2. bucket[${bucketIdx}] = offset <span class="val">${offset}</span></div>
+                <div class="hash-step">3. Append to file at offset <span class="val">${offset}</span></div>
+            `;
+
+            nextOffset += 33;
+            document.getElementById('order-id').value = id + 1;
+            updateMetrics();
+
+            explanationEl.textContent = `Inserted order #${id}. Hash(${id}) → bucket ${bucketIdx}, stored at file offset ${offset}. O(1) write.`;
+
+            setTimeout(() => { recEl.classList.remove('new'); }, 800);
+        }
+
+        function lookupOrder() {
+            clearHighlights();
+            const id = parseInt(document.getElementById('order-id').value);
+            const bucketIdx = simpleHash(id);
+
+            // Highlight the bucket
+            document.getElementById(`bucket-${bucketIdx}`).classList.add('highlight');
+
+            hashStepsEl.style.display = 'block';
+
+            if (hashTable[id]) {
+                const entry = hashTable[id];
+                diskReads++;
+
+                // Highlight the file record
+                setTimeout(() => {
+                    fileRecords[entry.fileIdx].el.classList.add('highlight');
+                }, 400);
+
+                hashStepsEl.innerHTML = `
+                    <div class="hash-step">1. hash(<span class="val">${id}</span>) = <span class="val">${bucketIdx}</span></div>
+                    <div class="hash-step">2. bucket[${bucketIdx}] → offset <span class="val">${entry.offset}</span></div>
+                    <div class="hash-step">3. pread(fd, 33, <span class="val">${entry.offset}</span>) → Order #${id} ✓</div>
+                `;
+
+                explanationEl.textContent =
+                    `Found order #${id}! Hash(${id}) → bucket ${bucketIdx} → offset ${entry.offset} → 1 disk read. ` +
+                    `Total disk reads: ${diskReads}. Compare: flat file would scan up to ${fileRecords.length} records.`;
+            } else {
+                hashStepsEl.innerHTML = `
+                    <div class="hash-step">1. hash(<span class="val">${id}</span>) = <span class="val">${bucketIdx}</span></div>
+                    <div class="hash-step">2. bucket[${bucketIdx}] → <span style="color: var(--red)">NOT FOUND</span></div>
+                    <div class="hash-step">3. No disk read needed!</div>
+                `;
+                explanationEl.textContent =
+                    `Order #${id} not in index. Answered from RAM alone — zero disk reads!`;
+            }
+
+            updateMetrics();
+        }
+
+        function insertBatch() {
+            clearHighlights();
+            let id = parseInt(document.getElementById('order-id').value);
+            for (let i = 0; i < 20; i++) {
+                const bucketIdx = simpleHash(id);
+                const offset = nextOffset;
+
+                const recEl = document.createElement('div');
+                recEl.className = 'frecord';
+                recEl.textContent = `#${id}`;
+                recEl.id = `rec-${fileRecords.length}`;
+                fileRecordsEl.appendChild(recEl);
+                fileRecords.push({ id, offset, el: recEl });
+
+                hashTable[id] = { offset, bucketIdx, fileIdx: fileRecords.length - 1 };
+
+                const bkey = document.getElementById(`bkey-${bucketIdx}`);
+                const boff = document.getElementById(`boff-${bucketIdx}`);
+                bkey.textContent = `#${id}`;
+                boff.textContent = `@${offset}`;
+
+                nextOffset += 33;
+                id++;
+            }
+            document.getElementById('order-id').value = id;
+            updateMetrics();
+            explanationEl.textContent = `Inserted 20 orders. Hash table now has ${Object.keys(hashTable).length} entries. Note: the hash table shows only the LAST key per bucket (simplified visualization — real hash tables handle collisions).`;
+        }
+
+        function resetAll() {
+            Object.keys(hashTable).forEach(k => delete hashTable[k]);
+            fileRecords.length = 0;
+            fileRecordsEl.innerHTML = '';
+            nextOffset = 0;
+            diskReads = 0;
+            buildHashTable();
+            clearHighlights();
+            updateMetrics();
+            document.getElementById('order-id').value = 1;
+            explanationEl.textContent = 'Reset. Insert some orders and try lookups to see the hash index in action.';
+        }
+
+        // Initialize
+        buildHashTable();
+        updateMetrics();
+    </script>
+</body>
+</html>
