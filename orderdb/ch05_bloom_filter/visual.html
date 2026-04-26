@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Ch05: Bloom Filter — OrderDB</title>
+    <style>
+        :root { --bg: #0f1117; --fg: #e2e8f0; --accent: #f59e0b; --accent2: #3b82f6; --surface: #1e2028; --border: #2d3748; --green: #10b981; --red: #ef4444; --muted: #64748b; --purple: #8b5cf6; }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: 'SF Mono','Fira Code',monospace; background: var(--bg); color: var(--fg); padding: 24px; max-width: 1200px; margin: 0 auto; }
+        h1 { font-size: 1.5rem; margin-bottom: 4px; color: var(--accent); }
+        .subtitle { color: var(--muted); margin-bottom: 24px; font-size: 0.9rem; }
+        .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 20px; }
+        .panel h2 { font-size: 1.1rem; margin-bottom: 12px; color: var(--accent2); }
+        .controls { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; align-items: center; }
+        button { background: var(--surface); border: 1px solid var(--border); color: var(--fg); padding: 6px 14px; border-radius: 4px; cursor: pointer; font-family: inherit; font-size: 0.85rem; }
+        button:hover { border-color: var(--accent); color: var(--accent); }
+        input[type="number"], input[type="range"] { background: var(--bg); border: 1px solid var(--border); color: var(--fg); padding: 6px 10px; border-radius: 4px; font-family: inherit; }
+        input[type="number"] { width: 70px; }
+        input[type="range"] { width: 120px; accent-color: var(--accent); }
+        label { font-size: 0.85rem; color: var(--muted); }
+
+        .bit-grid { display: flex; flex-wrap: wrap; gap: 1px; margin: 12px 0; }
+        .bit {
+            width: 16px; height: 16px; background: var(--bg);
+            border-radius: 2px; transition: background 0.2s;
+            font-size: 0; cursor: default;
+        }
+        .bit.set { background: var(--accent2); }
+        .bit.hash-hit { background: var(--green); box-shadow: 0 0 4px var(--green); }
+        .bit.hash-miss { background: var(--red); box-shadow: 0 0 4px var(--red); }
+        .bit.hash-check { background: var(--purple); box-shadow: 0 0 4px var(--purple); }
+
+        .metrics { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-top: 16px; }
+        .metric { background: var(--bg); padding: 10px; border-radius: 6px; text-align: center; }
+        .metric-value { font-size: 1.1rem; font-weight: bold; color: var(--accent); }
+        .metric-label { font-size: 0.65rem; color: var(--muted); margin-top: 2px; }
+
+        .result-badge {
+            display: inline-block; padding: 4px 12px; border-radius: 4px;
+            font-size: 0.85rem; font-weight: bold; margin: 8px 0;
+        }
+        .result-badge.true-pos { background: var(--green); color: var(--bg); }
+        .result-badge.true-neg { background: var(--accent2); color: var(--fg); }
+        .result-badge.false-pos { background: var(--red); color: var(--fg); }
+
+        .explanation { background: var(--bg); border-left: 3px solid var(--accent); padding: 12px 16px; margin-top: 16px; font-size: 0.85rem; line-height: 1.5; color: var(--muted); min-height: 50px; }
+
+        .fp-chart { margin-top: 16px; }
+        .fp-bar-row { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+        .fp-bar-label { width: 60px; font-size: 0.75rem; color: var(--muted); text-align: right; }
+        .fp-bar-bg { flex: 1; height: 20px; background: var(--bg); border-radius: 3px; overflow: hidden; }
+        .fp-bar { height: 100%; border-radius: 3px; transition: width 0.5s; display: flex; align-items: center; padding-left: 6px; font-size: 0.7rem; color: var(--bg); font-weight: bold; }
+    </style>
+</head>
+<body>
+    <h1>Chapter 05: Bloom Filter</h1>
+    <p class="subtitle">Probabilistic "definitely not here" — zero disk I/O for misses</p>
+
+    <div class="controls">
+        <label>Key:</label>
+        <input type="number" id="key-input" value="1" min="0">
+        <button onclick="addKey()">Add</button>
+        <button onclick="queryKey()">Query</button>
+        <button onclick="addBatch()">Add 50 Keys (1-50)</button>
+        <button onclick="testFP()">Measure FP Rate</button>
+        <button onclick="resetFilter()">Reset</button>
+        <label style="margin-left: 16px;">Filter size:</label>
+        <input type="range" id="size-slider" min="64" max="1024" value="256" oninput="resizeFilter()">
+        <span id="size-label" style="font-size: 0.8rem; color: var(--muted);">256 bits</span>
+    </div>
+
+    <div class="panel">
+        <h2>Bit Array</h2>
+        <div class="bit-grid" id="bit-grid"></div>
+        <div id="result-area"></div>
+
+        <div class="metrics">
+            <div class="metric">
+                <div class="metric-value" id="m-keys">0</div>
+                <div class="metric-label">Keys Added</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="m-bits">256</div>
+                <div class="metric-label">Total Bits</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="m-fill">0%</div>
+                <div class="metric-label">Fill Ratio</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="m-hashes">3</div>
+                <div class="metric-label">Hash Functions</div>
+            </div>
+            <div class="metric">
+                <div class="metric-value" id="m-fprate">0%</div>
+                <div class="metric-label">Est. FP Rate</div>
+            </div>
+        </div>
+
+        <div class="fp-chart" id="fp-chart" style="display: none;"></div>
+        <div class="explanation" id="explanation">
+            Add keys to set bits in the filter. Query to check membership.
+            Green = hash position hit (bit is 1). Red = hash position miss (bit is 0 → definitely not in set).
+            Adjust filter size to see how it affects false positive rate.
+        </div>
+    </div>
+
+    <script>
+        let numBits = 256;
+        let numHashes = 3;
+        let bits = new Uint8Array(numBits);
+        let keysAdded = new Set();
+        let bitEls = [];
+
+        function simpleHash(key, seed) {
+            let h = key * 2654435761 + seed * 1103515245;
+            h = ((h >>> 16) ^ h) * 0x45d9f3b;
+            h = ((h >>> 16) ^ h) * 0x45d9f3b;
+            h = (h >>> 16) ^ h;
+            return (h >>> 0) % numBits;
+        }
+
+        function getPositions(key) {
+            const positions = [];
+            for (let i = 0; i < numHashes; i++) {
+                positions.push(simpleHash(key, i * 31 + 7));
+            }
+            return positions;
+        }
+
+        function buildGrid() {
+            const grid = document.getElementById('bit-grid');
+            grid.innerHTML = '';
+            bitEls = [];
+            for (let i = 0; i < numBits; i++) {
+                const el = document.createElement('div');
+                el.className = 'bit' + (bits[i] ? ' set' : '');
+                el.title = `Bit ${i}`;
+                grid.appendChild(el);
+                bitEls.push(el);
+            }
+        }
+
+        function updateMetrics() {
+            document.getElementById('m-keys').textContent = keysAdded.size;
+            document.getElementById('m-bits').textContent = numBits;
+            const setBits = bits.reduce((s, b) => s + b, 0);
+            const fill = (setBits / numBits * 100).toFixed(1);
+            document.getElementById('m-fill').textContent = fill + '%';
+            document.getElementById('m-hashes').textContent = numHashes;
+
+            // Theoretical FP rate
+            const n = keysAdded.size || 1;
+            const fpRate = Math.pow(1 - Math.exp(-numHashes * n / numBits), numHashes);
+            document.getElementById('m-fprate').textContent = (fpRate * 100).toFixed(1) + '%';
+        }
+
+        function clearHighlights() {
+            bitEls.forEach(el => {
+                el.classList.remove('hash-hit', 'hash-miss', 'hash-check');
+            });
+            document.getElementById('result-area').innerHTML = '';
+        }
+
+        function addKey() {
+            clearHighlights();
+            const key = parseInt(document.getElementById('key-input').value);
+            const positions = getPositions(key);
+
+            positions.forEach(pos => {
+                bits[pos] = 1;
+                bitEls[pos].classList.add('set', 'hash-hit');
+            });
+            keysAdded.add(key);
+
+            document.getElementById('key-input').value = key + 1;
+            updateMetrics();
+            document.getElementById('explanation').textContent =
+                `Added key ${key}. Set bits at positions [${positions.join(', ')}]. ${keysAdded.size} keys in filter.`;
+        }
+
+        function queryKey() {
+            clearHighlights();
+            const key = parseInt(document.getElementById('key-input').value);
+            const positions = getPositions(key);
+            let allSet = true;
+
+            positions.forEach(pos => {
+                if (bits[pos]) {
+                    bitEls[pos].classList.add('hash-hit');
+                } else {
+                    bitEls[pos].classList.add('hash-miss');
+                    allSet = false;
+                }
+            });
+
+            const resultArea = document.getElementById('result-area');
+            const inSet = keysAdded.has(key);
+
+            if (allSet && inSet) {
+                resultArea.innerHTML = '<span class="result-badge true-pos">TRUE POSITIVE — key is in the set</span>';
+                document.getElementById('explanation').textContent =
+                    `All ${numHashes} hash positions are set. Key ${key} WAS added → correct answer!`;
+            } else if (allSet && !inSet) {
+                resultArea.innerHTML = '<span class="result-badge false-pos">FALSE POSITIVE — key is NOT in the set, but filter says maybe!</span>';
+                document.getElementById('explanation').textContent =
+                    `All ${numHashes} hash positions are set, but key ${key} was NEVER added. Other keys set these bits by coincidence. This is the unavoidable cost of space efficiency.`;
+            } else {
+                resultArea.innerHTML = '<span class="result-badge true-neg">DEFINITELY NOT IN SET — at least one bit is 0</span>';
+                const misses = positions.filter(p => !bits[p]);
+                document.getElementById('explanation').textContent =
+                    `Bit(s) at position(s) [${misses.join(', ')}] are 0. Key ${key} is definitely not in the set. This answer is ALWAYS correct.`;
+            }
+        }
+
+        function addBatch() {
+            clearHighlights();
+            for (let k = 1; k <= 50; k++) {
+                getPositions(k).forEach(pos => bits[pos] = 1);
+                keysAdded.add(k);
+            }
+            buildGrid();
+            updateMetrics();
+            document.getElementById('explanation').textContent =
+                'Added keys 1-50. Now try querying keys >50 to see false positives vs true negatives.';
+        }
+
+        function testFP() {
+            clearHighlights();
+            if (keysAdded.size === 0) {
+                document.getElementById('explanation').textContent = 'Add some keys first!';
+                return;
+            }
+
+            const testN = 1000;
+            const maxKey = Math.max(...keysAdded) + 1;
+            let fps = 0;
+            for (let k = maxKey; k < maxKey + testN; k++) {
+                const allSet = getPositions(k).every(p => bits[p]);
+                if (allSet) fps++;
+            }
+
+            const fpRate = (fps / testN * 100).toFixed(1);
+            const chart = document.getElementById('fp-chart');
+            chart.style.display = 'block';
+            chart.innerHTML = `
+                <div class="fp-bar-row">
+                    <div class="fp-bar-label">FP rate</div>
+                    <div class="fp-bar-bg">
+                        <div class="fp-bar" style="width: ${Math.min(100, fps / testN * 100)}%; background: ${fps / testN > 0.05 ? 'var(--red)' : 'var(--green)'};">
+                            ${fpRate}%
+                        </div>
+                    </div>
+                </div>
+            `;
+            document.getElementById('explanation').textContent =
+                `Tested ${testN} keys NOT in the set. ${fps} false positives (${fpRate}%). ` +
+                `With ${keysAdded.size} keys in ${numBits} bits, theory predicts ~${document.getElementById('m-fprate').textContent}.`;
+        }
+
+        function resizeFilter() {
+            numBits = parseInt(document.getElementById('size-slider').value);
+            document.getElementById('size-label').textContent = numBits + ' bits';
+            numHashes = Math.max(1, Math.round(numBits / Math.max(1, keysAdded.size) * 0.693));
+            bits = new Uint8Array(numBits);
+            // Re-add all keys
+            for (const key of keysAdded) {
+                getPositions(key).forEach(pos => bits[pos] = 1);
+            }
+            buildGrid();
+            updateMetrics();
+        }
+
+        function resetFilter() {
+            bits = new Uint8Array(numBits);
+            keysAdded.clear();
+            buildGrid();
+            updateMetrics();
+            clearHighlights();
+            document.getElementById('fp-chart').style.display = 'none';
+            document.getElementById('explanation').textContent = 'Filter reset. Add keys and query to explore.';
+        }
+
+        buildGrid();
+        updateMetrics();
+    </script>
+</body>
+</html>
