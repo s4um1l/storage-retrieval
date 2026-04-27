@@ -50,6 +50,40 @@ uv run pytest -v
 open orderdb/ch03_btree/visual.html
 ```
 
+## Benchmarks
+
+Run the same 50K-order workload against every engine and see the trade-offs:
+
+```bash
+uv run python -m benchmarks.run
+```
+
+```
+Engine         | Write          | Write/s        | 500 Reads      | μs/read        | Range
+Flat File      | 0.070s         | 709,917/s      | 5.348s         | 10695μs        | 0.0223s
+Hash Index     | 0.070s         | 711,127/s      | 0.001s         | 1μs            | 0.0383s
+B-Tree         | 2.710s         | 18,452/s       | 0.018s         | 35μs           | 0.0001s
+LSM Tree       | 0.037s         | 1,346,017/s    | 0.034s         | 68μs           | 0.0001s
+PostgreSQL     | 0.081s         | 619,534/s      | 0.080s         | 160μs          | 0.0005s
+```
+
+To include PostgreSQL (requires Docker):
+
+```bash
+docker compose up -d
+uv sync --group postgres
+uv run python -m benchmarks.run --postgres
+```
+
+### WAL Crash Test
+
+SIGKILL a writer mid-stream, then recover from the WAL:
+
+```bash
+uv run python -m benchmarks.crash_test            # our WAL
+uv run python -m benchmarks.crash_test --postgres  # compare with PG's WAL
+```
+
 ## Design Decisions
 
 **Zero external dependencies.** Every data structure is built from scratch using Python's `struct` module for binary formats. The only imports are stdlib: `struct`, `os`, `hashlib`, `bisect`, `zlib`, `threading`, `tempfile`, `time`, `dataclasses`, `enum`, `random`, `pathlib`, `math`.
